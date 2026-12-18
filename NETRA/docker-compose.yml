@@ -1,0 +1,22 @@
+services:
+  netra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: netra-platform
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - NETRA_HOST=0.0.0.0
+      - NETRA_PORT=8000
+      - NETRA_JWT_SECRET=production-secret-change-me-in-production-2026
+      - NETRA_AUTH_STRICT=false
+    volumes:
+      - netra-data:/app/backend
+    cap_add:
+      - NET_RAW # Required for ICMP ping sockets in Linux containers
+
+volumes:
+  netra-data:
+    driver: local

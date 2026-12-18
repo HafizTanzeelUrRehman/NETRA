@@ -1,0 +1,19 @@
+.ipam-two-column,
+.ipam-address-grid,
+.projects-two-column {
+  min-width: 0;
+}
+
+.ipam-two-column > *,
+.ipam-address-grid > *,
+.projects-two-column > * {
+  min-width: 0;
+}
+
+@media (max-width: 1180px) {
+  .ipam-two-column,
+  .ipam-address-grid,
+  .projects-two-column {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}

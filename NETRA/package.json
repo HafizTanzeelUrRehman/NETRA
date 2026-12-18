@@ -1,0 +1,50 @@
+{
+  "name": "netra-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NETRA desktop application",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "desktop:dev": "concurrently -k -s first \"npm run dev --prefix frontend\" \"wait-on http://127.0.0.1:5173 && cross-env NETRA_DEV_URL=http://127.0.0.1:5173 electron .\"",
+    "build:ui": "npm run build --prefix frontend",
+    "build:backend": "desktop\\build-backend.bat --noconfirm --onedir --console --name netra-backend --paths . --distpath .desktop-build --workpath .desktop-build/work --specpath desktop --collect-all fastapi --collect-all starlette --collect-all uvicorn --collect-all pysnmp --collect-all pyasn1 --collect-all pktlib --collect-all cryptography --collect-all jwt --collect-all paramiko --hidden-import backend.routers --hidden-import backend.services --hidden-import uvicorn.logging --hidden-import uvicorn.loops.auto --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.protocols.websockets.auto --hidden-import uvicorn.lifespan.on backend/desktop_server.py",
+    "build:desktop": "npm run build:ui && npm run build:backend && electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "cross-env": "^10.1.0",
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12",
+    "wait-on": "^8.0.4"
+  },
+  "build": {
+    "appId": "com.netra.desktop",
+    "productName": "NETRA",
+    "asar": true,
+    "files": [
+      "desktop/main.cjs",
+      "desktop/preload.cjs",
+      "frontend/dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".desktop-build/netra-backend",
+        "to": "backend"
+      }
+    ],
+    "win": {
+      "target": ["nsis"],
+      "artifactName": "NETRA-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "directories": {
+      "output": "release"
+    }
+  }
+}
