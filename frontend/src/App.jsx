@@ -321,6 +321,11 @@ export default function App() {
     const lease = simulation.settings.get(String(device.id));
     return lease ? [24, 16, 8, 0].map(shift => (lease.ip >>> shift) & 255).join('.') : '';
   };
+  const updateTrafficModel = (id, field, value) => {
+    const update = node => String(node.id) === String(id) ? { ...node, [field]: value } : node;
+    setCanvasData(previous => ({ ...previous, nodes: previous.nodes.map(update) }));
+    setSelectedNode(previous => previous ? update(previous) : previous);
+  };
   const [pingReport, setPingReport] = useState(null);
 
   const runSimulatedPing = (sourceDevice = null) => {
@@ -1653,6 +1658,199 @@ export default function App() {
 
           {/* Topology Graph Algorithms Sidebar */}
           <div className="topology-sidebar">
+            {/* Selected Node Details Card */}
+            {selectedNode ? (
+              <div className="topology-card">
+                <div className="topology-card-title">
+                  <Info size={16} color="var(--accent-cyan)" />
+                  Device Inspector: {selectedNode.name}
+                </div>
+                {!supportedDevice(selectedNode) && <p>Not supported currently</p>}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+                  <div><strong>IP:</strong> <span className="ip-pill">{displayIp(selectedNode) || (selectedNode.ip_assignment === 'DHCP' ? 'DHCP pending' : '—')}</span></div>
+                  <div><strong>IP Assignment:</strong> {selectedNode.ip_assignment || 'STATIC'}</div>
+                  <div><strong>Type:</strong> {selectedNode.device_type}</div>
+                  {selectedNode.device_type === 'Router' && (
+                    <>
+                    <label>Forwarding capacity (Mbps)
+                      <input className="form-input" type="number" min="1" step="any"
+                        value={selectedNode.simCapacityMbps ?? 1000}
+                        onChange={event => {
+                          const value = event.target.value;
+                          if (value === '' || Number(value) > 0) updateTrafficModel(selectedNode.id, 'simCapacityMbps', value);
+                        }} />
+                    </label>
+                    <label>Queue buffer (frames)
+                      <input className="form-input" type="number" min="0" max="10000" step="1"
+                        value={selectedNode.simBufferFrames ?? 128}
+                        onChange={event => {
+                          const value = event.target.value;
+                          const frames = Number(value);
+                          if (value === '' || (Number.isInteger(frames) && frames >= 0 && frames <= 10000)) {
+                            updateTrafficModel(selectedNode.id, 'simBufferFrames', value);
+                          }
+                        }} />
+                    </label>
+                    </>
+                  )}
+                  {selectedNode.device_type === 'Computer' && (
+                    <>
+                      <label>Traffic demand (Mbps)
+                        <input className="form-input" type="number" min="0" step="any"
+                          value={selectedNode.simDemandMbps ?? ''}
+                          onChange={event => {
+                            const value = event.target.value;
+                            if (Number(value) >= 0) updateTrafficModel(selectedNode.id, 'simDemandMbps', value);
+                          }} />
+                      </label>
+                      <label>Traffic destination
+                        <select className="form-select" value={selectedNode.simDestinationId ?? ''}
+                          onChange={event => updateTrafficModel(selectedNode.id, 'simDestinationId', event.target.value)}>
+                          <option value="">Choose destination PC</option>
+                          {simulation.pcs.filter(pc => String(pc.id) !== String(selectedNode.id)).map(pc =>
+                            <option key={pc.id} value={pc.id}>{pc.name}</option>)}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                  {selectedNode.running_config && (
+                    <details>
+                      <summary>Imported running configuration</summary>
+                      <pre style={{ maxHeight: 300, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{selectedNode.running_config}</pre>
+                    </details>
+                  )}
+                  <div><strong>Location:</strong> {selectedNode.location || '—'}</div>
+                  <div>
+                    <strong>Degree (Links):</strong>{' '}
+                    {(canvasData.edges || []).filter((edge) =>
+                      String(edge.source) === String(selectedNode.id) || String(edge.target) === String(selectedNode.id)
+                    ).length}
+                  </div>
+                </div>
+
+                {canvasData.sourceXml || selectedNode.gns3_node_id ? (
+                  <>
+                    <div className="topology-help" style={{ marginTop: '10px', lineHeight: 1.5 }}>
+                      {selectedNode.gns3_node_id
+                        ? 'This is a local copy of the GNS3 topology. Edit, remove, and wire it in NETRA; changes here do not alter the GNS3 lab.'
+                        : 'Imported Packet Tracer device. Use the simulated PC connectivity panel to check a switched path.'}
+                    </div>
+                    <div className="topology-device-actions" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' }}>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setPktInterfaceDevice(selectedNode)}
+                      >
+                        <Network size={12} />
+                        <span>View Interfaces</span>
+                      </button>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setWireStartNodeId(String(selectedNode.id));
+                          showToast('Select the other device on the canvas, then choose cable type and ports.', 'success');
+                        }}
+                      >
+                        <Zap size={12} color="#f59e0b" />
+                        <span>Connect Cable</span>
+                      </button>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          setEditingDevice(selectedNode);
+                          setIsAddEditOpen(true);
+                        }}
+                      >
+                        <Edit2 size={12} />
+                        <span>Edit Device</span>
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        onClick={() => {
+                          setDeviceToDelete(selectedNode);
+                          setIsDeleteOpen(true);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        <span>Remove</span>
+                      </button>
+                    </div>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      style={{ width: '100%', marginTop: '6px' }}
+                      onClick={() => {
+                        setPathSource(String(selectedNode.id));
+                        setActiveAlgo('shortest_path');
+                      }}
+                    >
+                      Set as Route Origin
+                    </button>
+                  </>
+                ) : (
+                <>
+                <div className="topology-device-actions" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' }}>
+                  
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setConnSourcePreselect(String(selectedNode.id));
+                      setIsAddConnOpen(true);
+                    }}
+                    title="Connect this device to another network device"
+                  >
+                    <Zap size={12} color="#f59e0b" />
+                    <span>Connect Cable</span>
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const dev = devices.find((d) => d.id === selectedNode.id);
+                      if (dev) {
+                        setEditingDevice(dev);
+                        setIsAddEditOpen(true);
+                      }
+                    }}
+                    title="Edit device configuration"
+                  >
+                    <Edit2 size={12} />
+                    <span>Edit Device</span>
+                  </button>
+                  <button
+                    className="btn btn-danger btn-sm"
+                    onClick={() => {
+                      const dev = devices.find((d) => d.id === selectedNode.id);
+                      if (dev) {
+                        setDeviceToDelete(dev);
+                        setIsDeleteOpen(true);
+                      }
+                    }}
+                    title="Remove device from network"
+                  >
+                    <Trash2 size={12} />
+                    <span>Remove</span>
+                  </button>
+                </div>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: '100%', marginTop: '6px' }}
+                  onClick={() => {
+                    setPathSource(String(selectedNode.id));
+                    setActiveAlgo('shortest_path');
+                  }}
+                >
+                  Set as Route Origin
+                </button>
+                </>
+                )}
+              </div>
+            ) : (
+              <div className="topology-card" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>
+                <Compass size={24} style={{ margin: '0 auto 8px' }} />
+                <div style={{ fontSize: '13px', fontWeight: 500 }}>Select a device</div>
+                <div style={{ fontSize: '11px' }}>Choose a device to view its addresses and interfaces.</div>
+              </div>
+            )}
+            <SimulationPanel nodes={canvasData.nodes || []} edges={canvasData.edges || []} />
             {/* Algorithm Selector Card */}
             <div className="topology-card">
               <div className="topology-card-title">
@@ -1812,156 +2010,7 @@ export default function App() {
               )}
             </div>
 
-            <SimulationPanel nodes={canvasData.nodes || []} edges={canvasData.edges || []} />
-            {/* Selected Node Details Card */}
-            {selectedNode ? (
-              <div className="topology-card">
-                <div className="topology-card-title">
-                  <Info size={16} color="var(--accent-cyan)" />
-                  Device Inspector: {selectedNode.name}
-                </div>
-                {!supportedDevice(selectedNode) && <p>Not supported currently</p>}
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
-                  <div><strong>IP:</strong> <span className="ip-pill">{displayIp(selectedNode) || (selectedNode.ip_assignment === 'DHCP' ? 'DHCP pending' : '—')}</span></div>
-                  <div><strong>IP Assignment:</strong> {selectedNode.ip_assignment || 'STATIC'}</div>
-                  <div><strong>Type:</strong> {selectedNode.device_type}</div>
-                  {selectedNode.running_config && (
-                    <details>
-                      <summary>Imported running configuration</summary>
-                      <pre style={{ maxHeight: 300, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{selectedNode.running_config}</pre>
-                    </details>
-                  )}
-                  <div><strong>Location:</strong> {selectedNode.location || '—'}</div>
-                  <div>
-                    <strong>Degree (Links):</strong>{' '}
-                    {(canvasData.edges || []).filter((edge) =>
-                      String(edge.source) === String(selectedNode.id) || String(edge.target) === String(selectedNode.id)
-                    ).length}
-                  </div>
-                </div>
-
-                {canvasData.sourceXml || selectedNode.gns3_node_id ? (
-                  <>
-                    <div className="topology-help" style={{ marginTop: '10px', lineHeight: 1.5 }}>
-                      {selectedNode.gns3_node_id
-                        ? 'This is a local copy of the GNS3 topology. Edit, remove, and wire it in NETRA; changes here do not alter the GNS3 lab.'
-                        : 'Imported Packet Tracer device. Use the simulated PC connectivity panel to check a switched path.'}
-                    </div>
-                    <div className="topology-device-actions" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' }}>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => setPktInterfaceDevice(selectedNode)}
-                      >
-                        <Network size={12} />
-                        <span>View Interfaces</span>
-                      </button>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          setWireStartNodeId(String(selectedNode.id));
-                          showToast('Select the other device on the canvas, then choose cable type and ports.', 'success');
-                        }}
-                      >
-                        <Zap size={12} color="#f59e0b" />
-                        <span>Connect Cable</span>
-                      </button>
-                      <button
-                        className="btn btn-primary btn-sm"
-                        onClick={() => {
-                          setEditingDevice(selectedNode);
-                          setIsAddEditOpen(true);
-                        }}
-                      >
-                        <Edit2 size={12} />
-                        <span>Edit Device</span>
-                      </button>
-                      <button
-                        className="btn btn-danger btn-sm"
-                        onClick={() => {
-                          setDeviceToDelete(selectedNode);
-                          setIsDeleteOpen(true);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                        <span>Remove</span>
-                      </button>
-                    </div>
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      style={{ width: '100%', marginTop: '6px' }}
-                      onClick={() => {
-                        setPathSource(String(selectedNode.id));
-                        setActiveAlgo('shortest_path');
-                      }}
-                    >
-                      Set as Route Origin
-                    </button>
-                  </>
-                ) : (
-                <>
-                <div className="topology-device-actions" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' }}>
-                  
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      setConnSourcePreselect(String(selectedNode.id));
-                      setIsAddConnOpen(true);
-                    }}
-                    title="Connect this device to another network device"
-                  >
-                    <Zap size={12} color="#f59e0b" />
-                    <span>Connect Cable</span>
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      const dev = devices.find((d) => d.id === selectedNode.id);
-                      if (dev) {
-                        setEditingDevice(dev);
-                        setIsAddEditOpen(true);
-                      }
-                    }}
-                    title="Edit device configuration"
-                  >
-                    <Edit2 size={12} />
-                    <span>Edit Device</span>
-                  </button>
-                  <button
-                    className="btn btn-danger btn-sm"
-                    onClick={() => {
-                      const dev = devices.find((d) => d.id === selectedNode.id);
-                      if (dev) {
-                        setDeviceToDelete(dev);
-                        setIsDeleteOpen(true);
-                      }
-                    }}
-                    title="Remove device from network"
-                  >
-                    <Trash2 size={12} />
-                    <span>Remove</span>
-                  </button>
-                </div>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ width: '100%', marginTop: '6px' }}
-                  onClick={() => {
-                    setPathSource(String(selectedNode.id));
-                    setActiveAlgo('shortest_path');
-                  }}
-                >
-                  Set as Route Origin
-                </button>
-                </>
-                )}
-              </div>
-            ) : (
-              <div className="topology-card" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>
-                <Compass size={24} style={{ margin: '0 auto 8px' }} />
-                <div style={{ fontSize: '13px', fontWeight: 500 }}>Select a device</div>
-                <div style={{ fontSize: '11px' }}>Choose a device to inspect its status, interfaces, and metrics.</div>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -1984,7 +2033,7 @@ export default function App() {
 
             {/* VIEW 3: NETWORK ANALYTICS & TRENDS (PHASE 5) */}
             {activeTab === 'analytics' && (
-              <AnalyticsView showToast={showToast} devices={currentCanvasDevices} />
+              <AnalyticsView devices={currentCanvasDevices} simulation={simulation} reachablePeers={reachablePeers} />
             )}
 
             {/* VIEW: THREAT INVESTIGATION */}

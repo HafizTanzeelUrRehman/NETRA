@@ -172,7 +172,7 @@ export function simulate(nodes, edges) {
     return null;
   }
 
-  function trace(source, target) {
+  function probe(source, target) {
     if (!source || !target || source === target) return 'Choose two different PCs.';
     const from = String(source.id), to = String(target.id);
     const a = settings.get(from), b = settings.get(to);
@@ -202,40 +202,69 @@ export function simulate(nodes, edges) {
         }
       }
     }
-    return path ? 'Reply in simulation: ' + path.map(id => byId.get(id).name).join(' → ')
+    return path ? { path, detail: 'Reply in simulation: ' + path.map(id => byId.get(id).name).join(' → ') }
       : 'No supported IPv4 path. Check the cables, subnets, and DHCP default gateways.';
   }
-  return { trace, settings, pcs };
+  function trace(source, target) {
+    const result = probe(source, target);
+    return typeof result === 'string' ? result : result.detail;
+  }
+  return { trace, probe, settings, pcs };
 }
 
 export default function SimulationPanel({ nodes, edges }) {
   const [sourceId, setSourceId] = useState('');
   const [targetId, setTargetId] = useState('');
+  const [report, setReport] = useState(null);
   const { pcs, settings, trace } = simulate(nodes, edges);
   const source = pcs.find(node => String(node.id) === sourceId);
   const target = pcs.find(node => String(node.id) === targetId);
   return (
     <section className="topology-card">
       <h3>Simulated PC connectivity</h3>
-      <p>Models one VLAN per switched LAN and direct routing and paths across RIP-enabled routers. DHCP uses saved router pools. Missing static prefixes use /24.</p>
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-        <label>Source PC <select className="form-input" value={source ? sourceId : ''} onChange={event => setSourceId(event.target.value)}>
+        <label>Source PC <select className="form-input" value={source ? sourceId : ''} onChange={event => { setSourceId(event.target.value); setReport(null); }}>
           <option value="">Choose PC</option>
           {pcs.map(node => <option key={node.id} value={node.id}>{node.name} ({settings.has(String(node.id)) ? dotted(settings.get(String(node.id)).ip) : 'No IP'})</option>)}
         </select></label>
-        <label>Destination PC <select className="form-input" value={target ? targetId : ''} onChange={event => setTargetId(event.target.value)}>
+        <label>Destination PC <select className="form-input" value={target ? targetId : ''} onChange={event => { setTargetId(event.target.value); setReport(null); }}>
           <option value="">Choose PC</option>
           {pcs.map(node => <option key={node.id} value={node.id}>{node.name} ({settings.has(String(node.id)) ? dotted(settings.get(String(node.id)).ip) : 'No IP'})</option>)}
         </select></label>
       </div>
-      <ul>
-        {pcs.filter(pc => pc.ip_assignment === 'DHCP').map(pc => {
-          const lease = settings.get(String(pc.id));
-          return <li key={pc.id}>{pc.name}: {lease ? dotted(lease.ip) + '/' + lease.prefix +
-            (lease.gateway == null ? '' : ' · Gateway ' + dotted(lease.gateway) + (lease.gatewayValid ? '' : ' (outside PC subnet)')) : 'No simulated DHCP lease'}</li>;
-        })}
-      </ul>
-      <p aria-live="polite">{trace(source, target)}</p>
+      <button type="button" className="btn btn-primary btn-sm" style={{ marginTop: 12 }}
+        disabled={!source || !target || source === target}
+        onClick={() => {
+          const detail = trace(source, target);
+          setReport({
+            nodes, edges,
+            success: detail.startsWith('Reply in simulation:'),
+            detail: detail.replace(/^Reply in simulation: /, ''),
+          });
+        }}>
+        Ping
+      </button>
+      <div role="status" aria-live="polite">
+        {report?.nodes === nodes && report?.edges === edges && (
+          <p style={{ marginTop: 10 }}>
+            <strong>{report.success ? 'Echo reply received' : 'No echo reply'}</strong>
+            {' · '}{report.detail}
+          </p>
+        )}
+      </div>
+      <h4 style={{ marginTop: 16 }}>Available Devices</h4>
+      {pcs.length ? (
+        <ul>
+          {pcs.map(pc => {
+            const addressInfo = settings.get(String(pc.id));
+            return <li key={pc.id}>{pc.name}: {addressInfo
+              ? dotted(addressInfo.ip) + '/' + addressInfo.prefix +
+                (addressInfo.gateway == null ? '' : ' · Gateway ' + dotted(addressInfo.gateway) +
+                  (addressInfo.gatewayValid === false ? ' (outside PC subnet)' : ''))
+              : pc.ip_assignment === 'DHCP' ? 'DHCP pending' : 'No IP address'}</li>;
+          })}
+        </ul>
+      ) : <p>No PCs on the canvas.</p>}
     </section>
   );
 }
