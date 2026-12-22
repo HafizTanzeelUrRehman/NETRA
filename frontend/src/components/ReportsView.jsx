@@ -7,18 +7,18 @@ import {
   RefreshCw,
   Search
 } from 'lucide-react';
-import { api } from '../api';
+import { summarize } from './AnalyticsView';
 
 const REPORT_OPTIONS = [
-  { id: 'device_inventory', title: 'Device Inventory Report', desc: 'Complete asset list, hardware types, locations, and configured SNMP versions' },
-  { id: 'network_availability', title: 'Network Availability Report', desc: 'Uptime percentage, total probes, successful replies, and unreachable counts' },
-  { id: 'device_health', title: 'Device Health & Telemetry Report', desc: 'Live latency, CPU/memory resource utilization, interfaces, and active alarms' },
-  { id: 'bandwidth_utilization', title: 'Bandwidth Utilization Report', desc: 'Inbound and outbound throughput rates, interface status, and capacity metrics' },
-  { id: 'alert_history', title: 'Alert History & Audit Report', desc: 'Historical log of all threshold faults, statistical anomalies, and resolutions' },
-  { id: 'topology_summary', title: 'Topology & Connectivity Summary', desc: 'Discovered link statistics (LLDP/CDP/Manual) and network graph hubs' },
+  { id: 'device_inventory', title: 'Device Inventory Report', desc: 'Canvas devices, configured addresses and simulated DHCP leases' },
+  { id: 'network_availability', title: 'Network Availability Report', desc: 'Current PC reachability and simulated probe loss' },
+  { id: 'device_health', title: 'Device Health & Telemetry Report', desc: 'Estimated RTT and reachability for each PC' },
+  { id: 'bandwidth_utilization', title: 'Bandwidth Utilization Report', desc: 'Router capacity, demand, forwarded traffic and queue behavior' },
+  { id: 'alert_history', title: 'Alert History & Audit Report', desc: 'Detected, acknowledged and resolved incidents in this canvas session' },
+  { id: 'topology_summary', title: 'Topology & Connectivity Summary', desc: 'Device counts and cable connections on the current canvas' },
 ];
 
-export default function ReportsView({ showToast, devices, topologyData }) {
+export default function ReportsView({ showToast, devices, topologyData, simulation, incidents, linkDelay }) {
   const [selectedReport, setSelectedReport] = useState('device_inventory');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -37,54 +37,93 @@ export default function ReportsView({ showToast, devices, topologyData }) {
 
     setLoading(true);
     try {
-      const res = selectedReport === 'topology_summary'
-        ? { records: [], metadata: { generated_at: new Date().toISOString() } }
-        : await api.viewReport(selectedReport, startDate, endDate);
-      const canvasIds = new Set(devices.map((device) => String(device.id)));
-      const canvasNames = new Set(devices.map((device) => device.name).filter(Boolean));
-      const canvasIps = new Set(devices.map((device) => device.ip_address).filter(Boolean));
-
+      const byId = new Map(devices.map(device => [String(device.id), device]));
+      const ratio = (value, total) => total ? (value * 100 / total).toFixed(1) + '%' : '—';
+      const decimal = value => Number(value.toFixed(3));
+      const data = ['network_availability', 'device_health', 'bandwidth_utilization'].includes(selectedReport)
+        ? summarize(devices, simulation, linkDelay) : null;
       let records;
-      if (selectedReport === 'topology_summary') {
-        const edges = (topologyData?.edges || []).filter((edge) => (
-          canvasIds.has(String(edge.source)) && canvasIds.has(String(edge.target))
-        ));
-        const byDiscovery = (source) => edges.filter((edge) => String(edge.discovery_source || edge.source_type || '').toUpperCase() === source).length;
-        records = [
-          { Metric: 'Devices on Current Canvas', Value: String(devices.length) },
-          { Metric: 'Links on Current Canvas', Value: String(edges.length) },
-          { Metric: 'LLDP Links', Value: String(byDiscovery('LLDP')) },
-          { Metric: 'CDP Links', Value: String(byDiscovery('CDP')) },
-          { Metric: 'Manual Links', Value: String(byDiscovery('MANUAL')) },
-          ...edges.map((edge, index) => {
-            const source = devices.find((device) => String(device.id) === String(edge.source));
-            const target = devices.find((device) => String(device.id) === String(edge.target));
+      switch (selectedReport) {
+        case 'device_inventory':
+          records = devices.map(device => {
+            const address = simulation.settings.get(String(device.id));
+            const ip = address && [24, 16, 8, 0].map(shift => (address.ip >>> shift) & 255).join('.');
             return {
-              Metric: `Link ${index + 1}: ${source?.name || edge.source} → ${target?.name || edge.target}`,
-              Value: edge.discovery_source || edge.cable_type || 'Canvas link',
+              Device: device.name,
+              Type: device.device_type,
+              Model: device.model || '—',
+              'IPv4 address': ip ? ip + '/' + address.prefix
+                : device.device_type === 'Computer' && device.ip_assignment === 'DHCP' ? 'DHCP pending' : device.ip_address || '—',
+              Assignment: device.ip_assignment || '—',
             };
-          }),
-        ];
-      } else {
-        records = (res.records || []).filter((record) => {
-          if (selectedReport === 'alert_history') {
-            return record['Device ID'] !== null
-              && record['Device ID'] !== undefined
-              && canvasIds.has(String(record['Device ID']));
-          }
-          if (record['Device ID'] !== undefined) return canvasIds.has(String(record['Device ID']));
-          const name = record['Device Name'] || record.Name || record.Device;
-          if (name) return canvasNames.has(String(name));
-          const ip = record['IP Address'] || record['Device IP'];
-          return ip ? canvasIps.has(String(ip)) : false;
-        });
+          });
+          break;
+        case 'network_availability':
+          records = [
+            { Metric: 'Network availability', Value: ratio(data.online, data.attempts ? simulation.pcs.length : 0) },
+            { Metric: 'PCs that can reach a peer', Value: data.online },
+            { Metric: 'Total PCs', Value: simulation.pcs.length },
+            { Metric: 'Reachable PC pairs', Value: data.replies },
+            { Metric: 'Total PC pairs', Value: data.attempts },
+            { Metric: 'Expected packet loss', Value: ratio(data.attempts - data.replies + data.congestionLoss, data.attempts) },
+          ];
+          break;
+        case 'device_health':
+          records = simulation.pcs.map(pc => {
+            const row = data.perPc.get(String(pc.id));
+            const assigned = simulation.settings.has(String(pc.id));
+            return {
+              PC: pc.name,
+              Status: row.replies ? 'ONLINE' : assigned && row.attempts ? 'UNREACHABLE'
+                : pc.ip_assignment === 'DHCP' && !assigned ? 'DHCP pending' : 'Not checked',
+              'Reachable peers': row.replies + ' / ' + row.attempts,
+              'Estimated RTT (ms)': row.replies ? decimal(row.delay / row.replies) : '—',
+              'Expected packet loss': ratio(row.attempts - row.replies + row.congestionLoss, row.attempts),
+            };
+          });
+          break;
+        case 'bandwidth_utilization':
+          records = [...data.routers].map(([id, router]) => ({
+            Router: router.name,
+            'Capacity (Mbps)': router.capacity,
+            'Offered (Mbps)': decimal(router.demand),
+            'Forwarded (Mbps)': decimal(router.forwarded),
+            Utilization: ratio(router.forwarded, router.capacity),
+            'Queue delay (ms)': decimal(router.queueMs),
+            'Expected buffer drop': ratio(router.dropProbability, 1),
+            'Traffic by PC': data.flows.filter(flow => flow.route.includes(id))
+              .map(flow => flow.pc.name + ': ' + decimal(flow.forwarded) + ' Mbps').join(' · ') || '—',
+          }));
+          break;
+        case 'alert_history':
+          records = incidents.filter(incident => {
+            const date = new Date(incident.openedAt);
+            return (!startDate || date >= new Date(startDate + 'T00:00:00')) &&
+              (!endDate || date <= new Date(endDate + 'T23:59:59.999'));
+          }).map(incident => ({
+            Incident: incident.title, Scope: incident.scope, Severity: incident.severity, Status: incident.state,
+            Detected: new Date(incident.openedAt).toLocaleString(),
+            Resolved: incident.resolvedAt ? new Date(incident.resolvedAt).toLocaleString() : '—',
+            Evidence: [...incident.evidence.map(item => item.label + ': ' + item.value), incident.detail].filter(Boolean).join(' · '),
+          }));
+          break;
+        default: {
+          const edges = (topologyData?.edges || []).filter(edge => byId.has(String(edge.source)) && byId.has(String(edge.target)));
+          records = [
+            { Metric: 'Devices on Current Canvas', Value: devices.length },
+            { Metric: 'Links on Current Canvas', Value: edges.length },
+            ...edges.map((edge, index) => ({
+              Metric: `Link ${index + 1}: ${byId.get(String(edge.source)).name} → ${byId.get(String(edge.target)).name}`,
+              Value: [edge.local_interface, edge.remote_interface, edge.cable_type, edge.status].filter(Boolean).join(' · ') || 'Canvas link',
+            })),
+          ];
+        }
       }
 
       if (requestId !== reportRequestRef.current) return;
       setReportData({
-        ...res,
         records,
-        metadata: { ...res.metadata, total_records: records.length },
+        metadata: { generated_at: new Date().toISOString(), total_records: records.length },
       });
     } catch (err) {
       if (requestId !== reportRequestRef.current) return;
@@ -93,7 +132,7 @@ export default function ReportsView({ showToast, devices, topologyData }) {
     } finally {
       if (requestId === reportRequestRef.current) setLoading(false);
     }
-  }, [devices, endDate, selectedReport, showToast, startDate, topologyData]);
+  }, [devices, endDate, incidents, linkDelay, selectedReport, showToast, simulation, startDate, topologyData]);
 
   useEffect(() => {
     generateReport();
@@ -103,7 +142,11 @@ export default function ReportsView({ showToast, devices, topologyData }) {
   const handleDownloadCsv = () => {
     if (!reportData?.records?.length) return;
     const columns = Object.keys(reportData.records[0]);
-    const escapeCsv = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+    const escapeCsv = (value) => {
+      const raw = String(value ?? '');
+      const safe = typeof value === 'string' && /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+      return `"${safe.replaceAll('"', '""')}"`;
+    };
     const csv = [columns, ...reportData.records.map((record) => columns.map((column) => record[column]))]
       .map((row) => row.map(escapeCsv).join(','))
       .join('\r\n');
@@ -133,6 +176,8 @@ export default function ReportsView({ showToast, devices, topologyData }) {
     }
     printWindow.document.write(`<!doctype html><html><head><title>NETRA Report</title><style>body{font:14px Arial,sans-serif;padding:24px;color:#1f2933}h1{font-size:20px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border:1px solid #d5ddd8}th{background:#edf2ee}</style></head><body><h1>${escapeHtml(REPORT_OPTIONS.find((item) => item.id === selectedReport)?.title || 'Network Report')}</h1><p>Current canvas · ${devices.length} devices · Generated ${new Date().toLocaleString()}</p><table><thead><tr>${header}</tr></thead><tbody>${rows}</tbody></table></body></html>`);
     printWindow.document.close();
+    printWindow.focus();
+    printWindow.print();
   };
 
   const filteredRecords = (reportData?.records || []).filter((r) => {
@@ -246,7 +291,7 @@ export default function ReportsView({ showToast, devices, topologyData }) {
           />
         </div>
 
-        <div className="filter-group">
+        {selectedReport === 'alert_history' && <div className="filter-group">
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-secondary)' }}>
             <Calendar size={14} />
             <span>From:</span>
@@ -275,7 +320,7 @@ export default function ReportsView({ showToast, devices, topologyData }) {
             }}
             style={{ colorScheme: 'light' }}
           />
-        </div>
+        </div>}
       </div>}
 
       {/* Report Records Table */}

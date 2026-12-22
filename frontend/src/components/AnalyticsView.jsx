@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 
 const MODELED_FRAME_BYTES = 1500;
 const MODELED_QUEUE_FRAMES = 128;
@@ -27,7 +27,7 @@ function routerDelay(router) {
 
 }
 
-function summarize(devices, simulation, linkDelay) {
+export function summarize(devices, simulation, linkDelay) {
   const { pcs, probe } = simulation;
   let attempts = 0;
   let replies = 0;
@@ -91,8 +91,7 @@ function summarize(devices, simulation, linkDelay) {
 const percent = (value, total) => total ? (100 * value / total).toFixed(1) + '%' : '—';
 const decimal = number => number.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
-export default function AnalyticsView({ devices, simulation }) {
-  const [delayInput, setDelayInput] = useState('1');
+export default function AnalyticsView({ devices, simulation, delayInput, setDelayInput }) {
   const delay = delayInput !== '' && Number.isFinite(Number(delayInput)) && Number(delayInput) >= 0
     ? Number(delayInput) : 1;
   const data = useMemo(() => summarize(devices, simulation, delay), [devices, simulation, delay]);

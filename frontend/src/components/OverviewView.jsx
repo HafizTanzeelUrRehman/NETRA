@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { summarize } from './AnalyticsView';
 import {
   Server,
   CheckCircle2,
@@ -15,26 +16,26 @@ import {
 
 export default function OverviewView({
   devices,
-  stats,
   topologyData,
   activeAlertCount,
   onNavigate,
   onRefresh,
   loading,
+  simulation,
+  simulatedCounts,
+  linkDelay,
 }) {
-  const onlineCount = stats?.by_status?.ONLINE || 0;
-  const unreachableCount = stats?.by_status?.UNREACHABLE || 0;
-  const unknownCount = stats?.by_status?.UNKNOWN || 0;
-  const simulatedCount = stats?.simulated_count || 0;
-  const totalCount = stats?.total_devices || devices.length || 0;
+  const performance = useMemo(() => summarize(devices, simulation, linkDelay), [devices, simulation, linkDelay]);
+  const onlineCount = simulatedCounts.ONLINE;
+  const unreachableCount = simulatedCounts.UNREACHABLE;
+  const unknownCount = simulatedCounts.UNKNOWN;
+  const totalCount = devices.length;
+  const simulatedCount = totalCount - simulation.pcs.length;
   const checkedCount = onlineCount + unreachableCount;
-  const availability = checkedCount > 0 ? ((onlineCount / checkedCount) * 100).toFixed(1) : '—';
-
-  // Calculate average latency across online devices
-  const onlineDevicesWithLatency = devices.filter((d) => d.status === 'ONLINE' && typeof d.last_latency_ms === 'number');
-  const avgLatency = onlineDevicesWithLatency.length > 0
-    ? (onlineDevicesWithLatency.reduce((acc, d) => acc + d.last_latency_ms, 0) / onlineDevicesWithLatency.length).toFixed(1)
-    : '—';
+  const availability = performance.attempts
+    ? (100 * onlineCount / simulation.pcs.length).toFixed(1) : '—';
+  const avgLatency = performance.replies
+    ? (performance.delaySum / performance.replies).toFixed(1) : '—';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -43,13 +44,13 @@ export default function OverviewView({
         <div className="page-header-left">
           <h1 className="page-title">Network Overview</h1>
           <p className="page-subtitle">
-            Real-time infrastructure health, telemetry status, active security faults, and topology telemetry
+            Current canvas health, simulated reachability, and topology
           </p>
         </div>
         <div className="page-header-actions">
           <button className="btn btn-secondary btn-sm" onClick={onRefresh} disabled={loading}>
             <RefreshCw size={13} className={loading ? 'spinner-sm' : ''} />
-            <span>Refresh Telemetry</span>
+            <span>Refresh Overview</span>
           </button>
           <button className="btn btn-primary btn-sm" onClick={() => onNavigate('topology')}>
             <Network size={14} />
@@ -67,7 +68,7 @@ export default function OverviewView({
           </div>
           <div className="metric-value">{totalCount}</div>
           <div className="metric-subtext">
-            {stats?.monitoring_enabled_count || 0} monitored · {stats?.snmp_monitored_count || 0} SNMP
+            {simulation.settings.size} PCs with an IP · {simulation.pcs.length} PCs
           </div>
         </div>
 
@@ -77,7 +78,7 @@ export default function OverviewView({
             <CheckCircle2 size={18} color="var(--status-online)" />
           </div>
           <div className="metric-value" style={{ color: 'var(--status-online)' }}>{onlineCount}</div>
-          <div className="metric-subtext">Responding to ICMP Echo</div>
+          <div className="metric-subtext">Reached a peer in simulation</div>
         </div>
 
         <div className="metric-card">
@@ -111,7 +112,7 @@ export default function OverviewView({
             {availability === '—' ? availability : `${availability}%`}
           </div>
           <div className="metric-subtext">
-            {availability === '—' ? 'No reachability checks yet' : avgLatency === '—' ? 'No latency samples' : `Avg latency ${avgLatency} ms`}
+            {availability === '—' ? 'No reachability checks yet' : avgLatency === '—' ? 'No latency samples' : `Estimated RTT ${avgLatency} ms`}
           </div>
         </div>
       </div>
@@ -161,7 +162,7 @@ export default function OverviewView({
                     width: `${totalCount > 0 ? (simulatedCount / totalCount) * 100 : 0}%`,
                     background: 'var(--text-muted)',
                   }}
-                  title={`Packet Tracer simulated: ${simulatedCount}`}
+                  title={`Infrastructure and other devices: ${simulatedCount}`}
                 />
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-secondary)' }}>
@@ -175,7 +176,7 @@ export default function OverviewView({
                   <span className="status-dot unknown" /> Unknown ({unknownCount})
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <span className="status-dot unknown" /> Simulated ({simulatedCount})
+                  <span className="status-dot unknown" /> Other devices ({simulatedCount})
                 </span>
               </div>
             </div>
@@ -292,25 +293,7 @@ export default function OverviewView({
                 <ArrowRight size={12} color="var(--text-muted)" />
               </div>
 
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '8px 10px',
-                  background: 'var(--bg-secondary)',
-                  borderRadius: 'var(--radius-sm)',
-                  fontSize: '12px',
-                  cursor: 'pointer',
-                }}
-                onClick={() => onNavigate('ai_analysis')}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Zap size={14} color="var(--accent-primary)" />
-                  <span>AI Security Intelligence Workspace</span>
-                </div>
-                <ArrowRight size={12} color="var(--text-muted)" />
-              </div>
+
 
               <div
                 style={{
@@ -356,8 +339,8 @@ export default function OverviewView({
                 <th>IP Address</th>
                 <th>Type</th>
                 <th>Location</th>
-                <th>Latency</th>
-                <th>CPU / Mem</th>
+                <th>Estimated RTT</th>
+                <th>Forwarded traffic</th>
               </tr>
             </thead>
             <tbody>
@@ -372,12 +355,9 @@ export default function OverviewView({
                 <tr key={device.id}>
                   <td>
                     <span
-                      className={`badge ${device.status === 'ONLINE' ? 'badge-online' : device.status === 'UNREACHABLE' && !device.pkt_simulated ? 'badge-unreachable' : 'badge-unknown'}`}
-                      title={device.pkt_simulated ? 'Packet Tracer simulation runtime state is not included in the .pkt file.' : undefined}
+                      className={`badge ${device.status === 'ONLINE' ? 'badge-online' : device.status === 'UNREACHABLE' ? 'badge-unreachable' : 'badge-unknown'}`}
                     >
-                      {device.pkt_simulated
-                        ? device.status === 'ONLINE' ? 'HOST REACHABLE' : device.status === 'UNREACHABLE' ? 'HOST UNREACHABLE' : 'SIMULATED'
-                        : device.status || 'UNKNOWN'}
+                      {device.device_type === 'Computer' ? device.status : '—'}
                     </span>
                   </td>
                   <td style={{ fontWeight: 600 }}>{device.name}</td>
@@ -389,14 +369,16 @@ export default function OverviewView({
                   </td>
                   <td>{device.location || '—'}</td>
                   <td>
-                    {device.last_latency_ms !== null && device.last_latency_ms !== undefined
-                      ? `${device.last_latency_ms.toFixed(1)} ms`
+                    {performance.perPc.get(String(device.id))?.replies > 0
+                      ? `${(performance.perPc.get(String(device.id)).delay / performance.perPc.get(String(device.id)).replies).toFixed(1)} ms`
                       : '—'}
                   </td>
                   <td>
-                    {device.cpu_utilization !== null && device.cpu_utilization !== undefined
-                      ? `${device.cpu_utilization}% / ${device.memory_utilization ?? 0}%`
-                      : <span className="unsupported-pill">SNMP Off</span>}
+                    {performance.routers.has(String(device.id))
+                      ? `${performance.routers.get(String(device.id)).forwarded.toFixed(1)} Mbps`
+                      : performance.flows.some(flow => String(flow.pc.id) === String(device.id))
+                        ? `${performance.flows.find(flow => String(flow.pc.id) === String(device.id)).forwarded.toFixed(1)} Mbps`
+                        : '—'}
                   </td>
                 </tr>
               ))}

@@ -45,14 +45,12 @@ import {
   Boxes,
 } from 'lucide-react';
 import { api } from './api';
-import AnalyticsView from './components/AnalyticsView';
+import AnalyticsView, { summarize } from './components/AnalyticsView';
 import AlertsView from './components/AlertsView';
 import ReportsView from './components/ReportsView';
 import OverviewView from './components/OverviewView';
-import ThreatsView from './components/ThreatsView';
-import AIAnalysisView from './components/AIAnalysisView';
+import ThreatsView, { collectFindings } from './components/ThreatsView';
 import EventLogsView from './components/EventLogsView';
-import IPIntelligenceView from './components/IPIntelligenceView';
 import SettingsView from './components/SettingsView';
 import ProjectsView from './components/ProjectsView';
 import IPAMView from './components/IPAMView';
@@ -284,7 +282,6 @@ export default function App() {
     }
   });
   const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [activeAlertCount, setActiveAlertCount] = useState(0);
 
   const currentCanvasDevices = canvasData.nodes || EMPTY_DEVICES;
   const simulation = useMemo(
@@ -326,6 +323,37 @@ export default function App() {
     setCanvasData(previous => ({ ...previous, nodes: previous.nodes.map(update) }));
     setSelectedNode(previous => previous ? update(previous) : previous);
   };
+  const [linkDelayInput, setLinkDelayInput] = useState('1');
+  const [incidents, setIncidents] = useState([]);
+  const findings = useMemo(() => collectFindings(
+    summarize(currentCanvasDevices, simulation, linkDelayInput === '' ? 1 : Math.max(0, Number(linkDelayInput))),
+    simulation,
+  ), [currentCanvasDevices, simulation, linkDelayInput]);
+  const activeAlertCount = incidents.filter(incident => incident.state === 'ACTIVE').length;
+
+  useEffect(() => {
+    const now = Date.now();
+    const current = new Map(findings.map(finding => [finding.id, finding]));
+    const opened = findings.map(finding => ({
+      ...finding, eventId: crypto.randomUUID(), openedAt: now, state: 'ACTIVE',
+    }));
+    setIncidents(previous => {
+      const liveIds = new Set();
+      const next = previous.map(incident => {
+        if (incident.state === 'RESOLVED') return incident;
+        const finding = current.get(incident.id);
+        if (!finding) return { ...incident, state: 'RESOLVED', resolvedAt: now };
+        liveIds.add(incident.id);
+        return { ...incident, ...finding };
+      });
+      return [...next, ...opened.filter(incident => !liveIds.has(incident.id))];
+    });
+  }, [findings]);
+
+  const acknowledgeIncident = eventId => {
+    setIncidents(previous => previous.map(incident => incident.eventId === eventId && incident.state === 'ACTIVE'
+      ? { ...incident, state: 'ACKNOWLEDGED' } : incident));
+  };
   const [pingReport, setPingReport] = useState(null);
 
   const runSimulatedPing = (sourceDevice = null) => {
@@ -344,6 +372,7 @@ export default function App() {
 
 
   const loadNamedCanvas = (project, projectId) => {
+    setIncidents([]);
     setCanvasData({
       ...project,
       nodes: Array.isArray(project?.nodes) ? project.nodes : [],
@@ -376,21 +405,7 @@ export default function App() {
     };
   }, [currentCanvasDevices]);
 
-  const fetchAlertCount = useCallback(async () => {
-    const requestId = ++alertCountRequestRef.current;
-    if (!currentCanvasDevices.length) {
-      setActiveAlertCount(0);
-      return;
-    }
-    try {
-      const currentDeviceIds = new Set(currentCanvasDevices.map((device) => String(device.id)));
-      const alerts = await api.getAlerts({ state: 'ACTIVE', limit: 500 });
-      if (requestId !== alertCountRequestRef.current) return;
-      setActiveAlertCount(alerts.filter((alert) => currentDeviceIds.has(String(alert.device_id))).length);
-    } catch {
-      // ignore
-    }
-  }, [currentCanvasDevices]);
+
 
   // Toast
   const [toast, setToast] = useState(null);
@@ -504,9 +519,6 @@ export default function App() {
     fetchTopology();
   }, [fetchData, fetchTopology]);
 
-  useEffect(() => {
-    fetchAlertCount();
-  }, [fetchAlertCount]);
 
   useEffect(() => {
     if (activeTab === 'topology') {
@@ -518,13 +530,12 @@ export default function App() {
   useEffect(() => {
     const interval = setInterval(() => {
       fetchData(false);
-      fetchAlertCount();
       if (activeTab === 'topology') {
         fetchTopology();
       }
     }, 10000);
     return () => clearInterval(interval);
-  }, [fetchData, fetchTopology, fetchAlertCount, activeTab]);
+  }, [fetchData, fetchTopology, activeTab]);
 
   const filteredDevices = useMemo(() => {
     let result = currentCanvasDevices;
@@ -560,6 +571,7 @@ export default function App() {
   const handleImportPkt = async (file) => {
     try {
       const project = await api.importTopologyPkt(file);
+      setIncidents([]);
       setCanvasData(project);
       setActiveProjectId(null);
       setCanvasRevision((revision) => revision + 1);
@@ -606,6 +618,7 @@ export default function App() {
   };
 
   const clearCanvasForNewProject = () => {
+    setIncidents([]);
     setCanvasData({ nodes: [], edges: [], total_nodes: 0, total_edges: 0 });
     setActiveProjectId(null);
     setCanvasRevision((revision) => revision + 1);
@@ -1019,9 +1032,7 @@ export default function App() {
             {activeTab === 'assets' && 'Current Canvas Devices'}
             {activeTab === 'analytics' && 'Performance & Telemetry Analytics'}
             {activeTab === 'threats' && 'Threat & Fault Investigation'}
-            {activeTab === 'ai_analysis' && 'AI Security Intelligence Workspace'}
             {activeTab === 'event_logs' && 'Unified Event Log Explorer'}
-            {activeTab === 'ip_intel' && 'IP Intelligence & Endpoint Investigation'}
             {activeTab === 'alerts' && 'Centralized Alert Management'}
             {activeTab === 'telemetry' && 'Telemetry & Alert Delivery'}
             {activeTab === 'config_backups' && 'Device Config Backups'}
@@ -1158,15 +1169,6 @@ export default function App() {
             {!isSidebarCollapsed && <span className="sidebar-nav-label">Threats</span>}
           </button>
 
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'ai_analysis' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ai_analysis')}
-            title="AI Security Intelligence"
-          >
-            <span className="sidebar-nav-icon"><Sparkles size={16} /></span>
-            {!isSidebarCollapsed && <span className="sidebar-nav-label">AI Analysis</span>}
-          </button>
 
           <button
             type="button"
@@ -1178,15 +1180,6 @@ export default function App() {
             {!isSidebarCollapsed && <span className="sidebar-nav-label">Event Logs</span>}
           </button>
 
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'ip_intel' ? 'active' : ''}`}
-            onClick={() => setActiveTab('ip_intel')}
-            title="IP Intelligence & Investigation"
-          >
-            <span className="sidebar-nav-icon"><Radio size={16} /></span>
-            {!isSidebarCollapsed && <span className="sidebar-nav-label">IP Intelligence</span>}
-          </button>
 
           <button
             type="button"
@@ -1246,16 +1239,18 @@ export default function App() {
         <div className="page-content">
             {activeTab === 'overview' && (
               <OverviewView
-                devices={currentCanvasDevices}
-                stats={currentCanvasStats}
+                devices={currentCanvasDevices.map(device => ({
+                  ...device,
+                  status: simulatedStatus.get(String(device.id)) || 'UNKNOWN',
+                  ip_address: displayIp(device),
+                }))}
                 topologyData={canvasData}
+                simulation={simulation}
+                simulatedCounts={simulatedCounts}
+                linkDelay={linkDelayInput === '' ? 1 : Math.max(0, Number(linkDelayInput))}
                 activeAlertCount={activeAlertCount}
                 onNavigate={setActiveTab}
-                onRefresh={() => {
-                  fetchData(true);
-                  fetchAlertCount();
-                  fetchTopology();
-                }}
+                onRefresh={() => fetchTopology()}
                 loading={loading}
               />
             )}
@@ -2038,18 +2033,10 @@ export default function App() {
 
             {/* VIEW: THREAT INVESTIGATION */}
             {activeTab === 'threats' && (
-              <ThreatsView showToast={showToast} devices={currentCanvasDevices} />
+              <ThreatsView devices={currentCanvasDevices} findings={findings} />
             )}
 
             {/* VIEW: AI SECURITY INTELLIGENCE */}
-            {activeTab === 'ai_analysis' && (
-              <AIAnalysisView
-                devices={currentCanvasDevices}
-                stats={currentCanvasStats}
-                activeAlertCount={activeAlertCount}
-                showToast={showToast}
-              />
-            )}
 
             {/* VIEW: UNIFIED EVENT LOGS */}
             {activeTab === 'event_logs' && (
@@ -2060,25 +2047,17 @@ export default function App() {
             )}
 
             {/* VIEW: IP INTELLIGENCE */}
-            {activeTab === 'ip_intel' && (
-              <IPIntelligenceView
-                devices={currentCanvasDevices}
-                topologyData={canvasData}
-              />
-            )}
 
             {/* VIEW 4: FAULTS & ALERTS (PHASE 5) */}
             {activeTab === 'alerts' && (
-              <AlertsView
-                showToast={showToast}
-                devices={currentCanvasDevices}
-                onRefreshCount={fetchAlertCount}
-              />
+              <AlertsView incidents={incidents} onAcknowledge={acknowledgeIncident} />
             )}
 
             {/* VIEW 5: NETWORK REPORTS & AUDITS (PHASE 6) */}
             {activeTab === 'reports' && (
-              <ReportsView showToast={showToast} devices={currentCanvasDevices} topologyData={canvasData} />
+              <ReportsView showToast={showToast} devices={currentCanvasDevices} topologyData={canvasData}
+                simulation={simulation} incidents={incidents}
+                linkDelay={linkDelayInput === '' ? 1 : Math.max(0, Number(linkDelayInput))} />
             )}
 
             {/* VIEW 6: PLATFORM SETTINGS */}
@@ -2117,7 +2096,6 @@ export default function App() {
         onLoginSuccess={(user) => {
           setCurrentUser(user);
           fetchData(false);
-          fetchAlertCount();
         }}
         onLogout={() => {
           setCurrentUser(null);
