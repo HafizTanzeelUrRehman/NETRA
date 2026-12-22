@@ -1,4 +1,4 @@
-# This module handles device config snapshots and SSH backup requests.
+# This module handles device config snapshots and SSH backup requests used for recovery .
 import hashlib
 import re
 from datetime import datetime, timedelta

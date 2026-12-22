@@ -40,7 +40,7 @@ class HostRequest(BaseModel):
     def validate_host(cls, value: str) -> str:
         return _normalize_host(value)
 
-
+# Requests the port
 class PortRequest(HostRequest):
     port: int = Field(ge=1, le=65535)
 

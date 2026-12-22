@@ -1,4 +1,4 @@
-# This module connects API requests to GNS3 services.
+# This module connects API requests to GNS3 services (API integrations).
 from fastapi import APIRouter, HTTPException
 from urllib.parse import quote
 
