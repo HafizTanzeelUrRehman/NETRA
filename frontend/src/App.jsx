@@ -98,7 +98,7 @@ function normalizePktFilename(value) {
   return baseName ? `${baseName}.pkt` : '';
 }
 
-function computeCanvasGraphResult(type, nodes, edges, sourceId, targetId, rootId) {
+function computeCanvasGraphResult(type, nodes, edges, rootId) {
   const nodeById = new Map((nodes || []).map((node) => [String(node.id), node]));
   const adjacency = new Map([...nodeById.keys()].map((id) => [id, []]));
   (edges || []).forEach((edge) => {
@@ -110,52 +110,6 @@ function computeCanvasGraphResult(type, nodes, edges, sourceId, targetId, rootId
     adjacency.get(source).push({ id: target, cost });
     adjacency.get(target).push({ id: source, cost });
   });
-
-  if (type === 'shortest_path') {
-    const source = String(sourceId);
-    const target = String(targetId);
-    if (!nodeById.has(source) || !nodeById.has(target)) return null;
-    const distances = new Map([...nodeById.keys()].map((id) => [id, Infinity]));
-    const previous = new Map();
-    const remaining = new Set(nodeById.keys());
-    distances.set(source, 0);
-    while (remaining.size) {
-      let current = null;
-      for (const candidate of remaining) {
-        if (current === null || distances.get(candidate) < distances.get(current)) current = candidate;
-      }
-      if (current === null || !Number.isFinite(distances.get(current))) break;
-      remaining.delete(current);
-      if (current === target) break;
-      for (const neighbor of adjacency.get(current) || []) {
-        if (!remaining.has(neighbor.id)) continue;
-        const distance = distances.get(current) + neighbor.cost;
-        if (distance < distances.get(neighbor.id)) {
-          distances.set(neighbor.id, distance);
-          previous.set(neighbor.id, current);
-        }
-      }
-    }
-    const reachable = Number.isFinite(distances.get(target));
-    const pathIds = [];
-    if (reachable) {
-      let current = target;
-      pathIds.unshift(current);
-      while (current !== source && previous.has(current)) {
-        current = previous.get(current);
-        pathIds.unshift(current);
-      }
-    }
-    const pathNodes = pathIds.map((id) => nodeById.get(id));
-    return {
-      reachable,
-      hop_count: reachable ? Math.max(0, pathIds.length - 1) : 0,
-      total_cost: reachable ? distances.get(target) : null,
-      path: pathNodes.map((node) => node.id),
-      path_names: pathNodes.map((node) => node.name),
-      message: reachable ? `Path found across the current canvas (${distances.get(target)} total cost).` : 'No connected path exists between these canvas devices.',
-    };
-  }
 
   if (type === 'bfs' || type === 'dfs') {
     const root = String(rootId);
@@ -878,8 +832,24 @@ export default function App() {
       showToast('Add or import devices on the current canvas first.', 'warning');
       return;
     }
-    if (algoType === 'shortest_path' && (!pathSource || !pathTarget)) {
-      showToast('Please select both Source and Target devices', 'warning');
+    if (algoType === 'shortest_path') {
+      const source = simulation.pcs.find(pc => String(pc.id) === pathSource);
+      const target = simulation.pcs.find(pc => String(pc.id) === pathTarget);
+      if (!source || !target || source === target) return;
+      const route = simulation.probe(source, target);
+      if (typeof route === 'string') {
+        setAlgoResults({ reachable: false, message: route, simulation });
+        return;
+      }
+      const byId = new Map(currentCanvasDevices.map(node => [String(node.id), node]));
+      setAlgoResults({
+        reachable: true,
+        hop_count: route.path.length - 1,
+        path: route.path.map(id => byId.get(id)?.id ?? id),
+        path_names: route.path.map(id => byId.get(id)?.name ?? id),
+        message: 'Path follows the current simulated IPv4 configuration.',
+        simulation,
+      });
       return;
     }
     const root = traversalRoot || String(currentCanvasDevices[0]?.id ?? '');
@@ -887,8 +857,6 @@ export default function App() {
       algoType,
       currentCanvasDevices,
       canvasData.edges || [],
-      pathSource,
-      pathTarget,
       root
     );
     if (result) setAlgoResults(result);
@@ -1634,7 +1602,7 @@ export default function App() {
                 data={canvasData}
                 selectedNode={selectedNode}
                 onSelectNode={setSelectedNode}
-                algoResults={algoResults}
+                algoResults={algoResults?.simulation && algoResults.simulation !== simulation ? null : algoResults}
                 activeAlgo={activeAlgo}
                 onAddDevice={(type, prefix, dropPos, model) => openCiscoAddDevice(type, prefix, dropPos, model)}
                 onConnectDevices={handleDirectWireConnect}
@@ -1771,9 +1739,11 @@ export default function App() {
                       </button>
                     </div>
                     <button
+                      disabled={selectedNode.device_type !== 'Computer'}
                       className="btn btn-secondary btn-sm"
                       style={{ width: '100%', marginTop: '6px' }}
                       onClick={() => {
+                        setAlgoResults(null);
                         setPathSource(String(selectedNode.id));
                         setActiveAlgo('shortest_path');
                       }}
@@ -1826,6 +1796,7 @@ export default function App() {
                   </button>
                 </div>
                 <button
+                  disabled={selectedNode.device_type !== 'Computer'}
                   className="btn btn-secondary btn-sm"
                   style={{ width: '100%', marginTop: '6px' }}
                   onClick={() => {
@@ -1889,30 +1860,30 @@ export default function App() {
               {/* Dynamic Algorithm Inputs */}
               {activeAlgo === 'shortest_path' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
-                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Find Dijkstra / Hop-count Path:</div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Find a simulated IPv4 path:</div>
                   <select
                     className="form-select"
                     value={pathSource}
-                    onChange={(e) => setPathSource(e.target.value)}
+                    onChange={(e) => { setPathSource(e.target.value); setAlgoResults(null); }}
                   >
-                    <option value="">Select Origin Device...</option>
-                    {currentCanvasDevices.map((d) => (
-                      <option key={d.id} value={String(d.id)}>{d.name} ({d.ip_address || (d.ip_assignment === 'DHCP' ? 'DHCP pending' : 'No IP')})</option>
+                    <option value="">Select Source PC…</option>
+                    {simulation.pcs.map((d) => (
+                      <option key={d.id} value={String(d.id)}>{d.name} ({displayIp(d) || (d.ip_assignment === 'DHCP' ? 'DHCP pending' : 'No IP')})</option>
                     ))}
                   </select>
 
                   <select
                     className="form-select"
                     value={pathTarget}
-                    onChange={(e) => setPathTarget(e.target.value)}
+                    onChange={(e) => { setPathTarget(e.target.value); setAlgoResults(null); }}
                   >
-                    <option value="">Select Destination Device...</option>
-                    {currentCanvasDevices.map((d) => (
-                      <option key={d.id} value={String(d.id)}>{d.name} ({d.ip_address || (d.ip_assignment === 'DHCP' ? 'DHCP pending' : 'No IP')})</option>
+                    <option value="">Select Destination PC…</option>
+                    {simulation.pcs.map((d) => (
+                      <option key={d.id} value={String(d.id)}>{d.name} ({displayIp(d) || (d.ip_assignment === 'DHCP' ? 'DHCP pending' : 'No IP')})</option>
                     ))}
                   </select>
 
-                  <button className="btn btn-primary btn-sm" onClick={() => handleRunAlgorithm('shortest_path')}>
+                  <button className="btn btn-primary btn-sm" disabled={!simulation.pcs.some(pc => String(pc.id) === pathSource) || !simulation.pcs.some(pc => String(pc.id) === pathTarget) || pathSource === pathTarget} onClick={() => handleRunAlgorithm('shortest_path')}>
                     Compute Shortest Path
                   </button>
                 </div>
@@ -1938,7 +1909,7 @@ export default function App() {
               )}
 
               {/* Algorithm Output Results Display */}
-              {algoResults && (
+              {algoResults && (!algoResults.simulation || algoResults.simulation === simulation) && (
                 <div className="path-box">
                   {activeAlgo === 'shortest_path' && (
                     <>
