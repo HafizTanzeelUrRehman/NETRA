@@ -107,11 +107,11 @@ def _device_type(device: Any) -> str:
     kind = f"{getattr(device, 'kind', '')} {getattr(device, 'model', '')}".lower()
     if "router" in kind or "isr" in kind or "asa" in kind or "firewall" in kind:
         return "Firewall" if any(part in kind for part in ("asa", "firewall")) else "Router"
-    if "switch" in kind or "multilayer" in kind or "hub" in kind or "bridge" in kind:
+    if "switch" in kind or "multilayer" in kind:
         return "Switch"
     if "server" in kind:
         return "Server"
-    if any(part in kind for part in ("pc", "laptop", "printer", "phone", "tablet", "tv", "workstation")):
+    if any(part in kind for part in ("pc", "laptop", "workstation")):
         return "Computer"
     return "Other"
 
@@ -170,6 +170,15 @@ def _is_dhcp(device: Any) -> bool:
 
 
 # Yahan file se nodes aur links parh kar canvas banaya jata hai.
+def _saved_running_config(device: Any) -> str | None:
+    if not getattr(device, "has_ios", False):
+        return None
+    config = device.running_config
+    if isinstance(config, str):
+        return config or None
+    return "\n".join(str(line) for line in (config or [])) or None
+
+
 def import_pkt(contents: bytes) -> dict[str, Any]:
     if not contents:
         raise ValueError("The selected Packet Tracer file is empty.")
@@ -204,12 +213,14 @@ def import_pkt(contents: bytes) -> dict[str, Any]:
             "ip_address": ip_address,
             "ip_interface": ip_interface,
             "ip_prefix": ip_prefix,
+            "default_gateway": str(getattr(device, "gateway", "") or "") if _device_type(device) == "Computer" else None,
             "ip_assignment": "DHCP" if _is_dhcp(device) else "STATIC",
             "ports": [str(port.name) for port in device.ports.values()],
             "x": x,
             "y": y,
             "status": "UNKNOWN",
             "pkt_simulated": True,
+            "running_config": _saved_running_config(device),
         })
 
     edges = []

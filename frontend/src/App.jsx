@@ -1,3 +1,4 @@
+import SimulationPanel, { simulate, supportedDevice } from './components/SimulationPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Activity,
@@ -55,10 +56,6 @@ import IPIntelligenceView from './components/IPIntelligenceView';
 import SettingsView from './components/SettingsView';
 import ProjectsView from './components/ProjectsView';
 import IPAMView from './components/IPAMView';
-import TelemetryView from './components/TelemetryView';
-import ConfigBackupsView from './components/ConfigBackupsView';
-import DiscoveryView from './components/DiscoveryView';
-import DiagnosticsView from './components/DiagnosticsView';
 import AuthModal from './components/AuthModal';
 import TopologyCanvas from './components/TopologyCanvas';
 import { CABLE_TYPES, getDevicePortOptions } from './components/topologyPorts';
@@ -213,7 +210,7 @@ function computeCanvasGraphResult(type, nodes, edges, sourceId, targetId, rootId
 
 export default function App() {
   // Navigation: default to overview dashboard
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState('topology');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   // Main data state
@@ -290,6 +287,56 @@ export default function App() {
   const [activeAlertCount, setActiveAlertCount] = useState(0);
 
   const currentCanvasDevices = canvasData.nodes || EMPTY_DEVICES;
+  const simulation = useMemo(
+    () => simulate(currentCanvasDevices, canvasData.edges || []),
+    [currentCanvasDevices, canvasData.edges],
+  );
+  const { simulatedStatus, reachablePeers } = useMemo(() => {
+    const status = new Map();
+    const reachablePeers = new Map();
+    const { pcs, settings, trace } = simulation;
+    for (const [index, source] of pcs.entries()) {
+      const id = String(source.id);
+      if (!settings.has(id) || pcs.length < 2) continue;
+      if (!status.has(id)) status.set(id, 'UNREACHABLE');
+      for (const target of pcs.slice(index + 1)) {
+        if (trace(source, target).startsWith('Reply in simulation:')) {
+          const targetId = String(target.id);
+          status.set(id, 'ONLINE');
+          status.set(targetId, 'ONLINE');
+          reachablePeers.set(id, (reachablePeers.get(id) || 0) + 1);
+          reachablePeers.set(targetId, (reachablePeers.get(targetId) || 0) + 1);
+        }
+      }
+    }
+    return { simulatedStatus: status, reachablePeers };
+  }, [simulation]);
+  const simulatedCounts = simulation.pcs.reduce((counts, device) => {
+    const status = simulatedStatus.get(String(device.id)) || 'UNKNOWN';
+    counts[status]++;
+    return counts;
+  }, { ONLINE: 0, UNREACHABLE: 0, UNKNOWN: 0 });
+  const displayIp = device => {
+    if (device.ip_assignment !== 'DHCP') return device.ip_address || '';
+    const lease = simulation.settings.get(String(device.id));
+    return lease ? [24, 16, 8, 0].map(shift => (lease.ip >>> shift) & 255).join('.') : '';
+  };
+  const [pingReport, setPingReport] = useState(null);
+
+  const runSimulatedPing = (sourceDevice = null) => {
+    const { pcs, trace } = simulation;
+    const results = [];
+    for (const [index, source] of pcs.entries()) {
+      if (sourceDevice && String(source.id) !== String(sourceDevice.id)) continue;
+      const targets = sourceDevice ? pcs.filter(target => target !== source) : pcs.slice(index + 1);
+      for (const target of targets) {
+        const detail = trace(source, target);
+        results.push({ key: JSON.stringify([source.id, target.id]), source: source.name, target: target.name, detail });
+      }
+    }
+    setPingReport({ title: sourceDevice ? 'Simulated ping from ' + sourceDevice.name : 'Simulated Ping All', results });
+  };
+
 
   const loadNamedCanvas = (project, projectId) => {
     setCanvasData({
@@ -476,7 +523,7 @@ export default function App() {
 
   const filteredDevices = useMemo(() => {
     let result = currentCanvasDevices;
-    if (statusFilter !== 'all') result = result.filter((device) => device.status === statusFilter);
+    if (statusFilter !== 'all') result = result.filter((device) => device.device_type === 'Computer' && (simulatedStatus.get(String(device.id)) || 'UNKNOWN') === statusFilter);
     if (selectedType !== 'all') result = result.filter((device) => device.device_type === selectedType);
     if (search.trim()) {
       const term = search.trim().toLowerCase();
@@ -487,7 +534,7 @@ export default function App() {
       ));
     }
     return result;
-  }, [currentCanvasDevices, search, selectedType, statusFilter]);
+  }, [currentCanvasDevices, search, selectedType, statusFilter, simulatedStatus]);
 
   const handleCopyIp = (ip) => {
     navigator.clipboard.writeText(ip);
@@ -495,203 +542,6 @@ export default function App() {
     setTimeout(() => setCopiedIp(null), 2000);
   };
 
-  // Manual ICMP Ping check
-  const handleCheckNow = async (deviceId, name) => {
-    setCheckingDeviceIds((prev) => new Set(prev).add(deviceId));
-    try {
-      const res = await api.checkDeviceNow(deviceId);
-      setCanvasData((prev) => ({
-        ...prev,
-        nodes: (prev.nodes || []).map((device) => String(device.id) === String(deviceId)
-          ? { ...device, status: res.status, last_latency_ms: res.latency_ms ?? null }
-          : device),
-      }));
-      showToast(
-        `Ping check for ${name}: ${res.status} (${res.latency_ms !== null ? res.latency_ms.toFixed(1) + 'ms' : 'no reply'})`,
-        res.status === 'ONLINE' ? 'success' : 'warning'
-      );
-      await fetchData(false);
-      fetchAlertCount();
-      if (historyDevice && historyDevice.id === deviceId) {
-        openHistory(historyDevice);
-      }
-    } catch (err) {
-      showToast(err.message || `Failed to ping ${name}`, 'error');
-    } finally {
-      setCheckingDeviceIds((prev) => {
-        const next = new Set(prev);
-        next.delete(deviceId);
-        return next;
-      });
-    }
-  };
-
-  const checkCanvasDeviceStatus = useCallback(async (canvasNodes) => {
-    const candidates = (canvasNodes || []).filter((device) => typeof device.ip_address === 'string' && device.ip_address.trim());
-    const persisted = candidates.filter(isPersistedDeviceNode);
-    const imported = candidates.filter((device) => !isPersistedDeviceNode(device));
-    const databaseChecks = Promise.allSettled(persisted.map((device) => api.checkDeviceNow(device.id)));
-    const importedChecks = imported.length
-      ? api.checkIpAddresses([...new Set(imported.map((device) => device.ip_address))])
-        .then((results) => ({ results }))
-        .catch((error) => ({ error }))
-      : Promise.resolve({ results: [] });
-    const [databaseResults, importedResult] = await Promise.all([databaseChecks, importedChecks]);
-    const updatesById = new Map();
-
-    persisted.forEach((device, index) => {
-      const result = databaseResults[index];
-      if (result?.status === 'fulfilled') {
-        updatesById.set(String(device.id), {
-          ip_address: device.ip_address,
-          status: result.value.status,
-          last_latency_ms: result.value.latency_ms ?? null,
-        });
-      }
-    });
-
-    const importedByIp = new Map((importedResult.results || []).map((result) => [result.ip_address, result]));
-    imported.forEach((device) => {
-      const result = importedByIp.get(device.ip_address);
-      if (result) {
-        updatesById.set(String(device.id), {
-          ip_address: device.ip_address,
-          status: result.status,
-          last_latency_ms: result.latency_ms ?? null,
-        });
-      }
-    });
-
-    setCanvasData((prev) => ({
-      ...prev,
-      nodes: (prev.nodes || []).map((device) => {
-        const update = updatesById.get(String(device.id));
-        return update && device.ip_address === update.ip_address ? { ...device, ...update } : device;
-      }),
-    }));
-    setSelectedNode((previous) => {
-      const update = previous && updatesById.get(String(previous.id));
-      return update && previous.ip_address === update.ip_address ? { ...previous, ...update } : previous;
-    });
-    return {
-      checkedCount: updatesById.size,
-      eligibleCount: candidates.length,
-      error: importedResult.error || null,
-      results: [...updatesById.entries()].map(([id, update]) => ({ id, ...update })),
-    };
-  }, []);
-
-  const handleCanvasNodePing = async (device) => {
-    if (!device?.ip_address) {
-      showToast(device?.ip_assignment === 'DHCP'
-        ? 'This device has no saved DHCP lease to check yet.'
-        : 'This device has no IP address to check.', 'warning');
-      return;
-    }
-    const deviceId = String(device.id);
-    setCheckingDeviceIds((previous) => new Set(previous).add(deviceId));
-    try {
-      const result = await checkCanvasDeviceStatus([device]);
-      const checked = result.results?.find((item) => String(item.id) === deviceId);
-      if (checked) showToast(`${device.name}: ${checked.status}${checked.last_latency_ms !== null ? ` (${checked.last_latency_ms.toFixed(1)} ms)` : ''}`, checked.status === 'ONLINE' ? 'success' : 'warning');
-      else if (result.error) showToast(result.error.message || 'Could not check this device.', 'error');
-      else showToast(`No ICMP result was returned for ${device.name}.`, 'warning');
-    } finally {
-      setCheckingDeviceIds((previous) => {
-        const next = new Set(previous);
-        next.delete(deviceId);
-        return next;
-      });
-    }
-  };
-
-  // Check all ICMP
-  const handleCheckAll = async () => {
-    if (!currentCanvasDevices.length) {
-      showToast('There are no devices on the current canvas to check.', 'warning');
-      return;
-    }
-    setIsCheckingAll(true);
-    try {
-      const { checkedCount, eligibleCount } = await checkCanvasDeviceStatus(currentCanvasDevices);
-      if (!eligibleCount) {
-        showToast('No devices have an IP to ping. DHCP clients may not have a saved lease in this .pkt file.', 'warning');
-        return;
-      }
-      showToast(`ICMP check completed: ${checkedCount} of ${eligibleCount} addressed canvas devices checked.`, checkedCount ? 'success' : 'warning');
-      if (currentCanvasDevices.some(isPersistedDeviceNode)) await fetchData(false);
-      fetchAlertCount();
-    } catch (err) {
-      showToast(err.message || 'Batch ping check failed', 'error');
-    } finally {
-      setIsCheckingAll(false);
-    }
-  };
-
-  // Manual SNMP Poll
-  const handleSnmpPollNow = async (deviceId, name) => {
-    setPollingSnmpDeviceIds((prev) => new Set(prev).add(deviceId));
-    try {
-      const res = await api.pollDeviceSnmp(deviceId);
-      setCanvasData((prev) => ({
-        ...prev,
-        nodes: (prev.nodes || []).map((device) => String(device.id) === String(deviceId)
-          ? {
-              ...device,
-              cpu_utilization: res.cpu_percent ?? device.cpu_utilization,
-              memory_utilization: res.memory_percent ?? device.memory_utilization,
-              sys_uptime: res.sys_uptime ?? device.sys_uptime,
-            }
-          : device),
-      }));
-      showToast(
-        `SNMP poll for ${name}: ${res.status} (CPU: ${res.cpu_percent !== null ? res.cpu_percent + '%' : 'Unsupported'}, Mem: ${res.memory_percent !== null ? res.memory_percent + '%' : 'Unsupported'})`,
-        res.status === 'SUCCESS' ? 'success' : 'warning'
-      );
-      await fetchData(false);
-      if (resourceDevice && resourceDevice.id === deviceId) {
-        openResourceDetails(resourceDevice);
-      }
-    } catch (err) {
-      showToast(err.message || `SNMP poll failed for ${name}`, 'error');
-    } finally {
-      setPollingSnmpDeviceIds((prev) => {
-        const next = new Set(prev);
-        next.delete(deviceId);
-        return next;
-      });
-    }
-  };
-
-  // Open ICMP History
-  const openHistory = async (device) => {
-    setHistoryDevice(device);
-    setLoadingHistory(true);
-    try {
-      const logs = await api.getDeviceHistory(device.id, 30);
-      setHistoryLogs(logs);
-    } catch {
-      showToast('Failed to load history logs', 'error');
-    } finally {
-      setLoadingHistory(false);
-    }
-  };
-
-  // Open Resource & Interfaces Modal
-  const openResourceDetails = async (device) => {
-    setResourceDevice(device);
-    setLoadingResources(true);
-    try {
-      const details = await api.getDeviceSnmp(device.id);
-      setResourceDetails(details);
-    } catch {
-      showToast('Failed to load SNMP resource details', 'error');
-    } finally {
-      setLoadingResources(false);
-    }
-  };
-
-  // Open Topology Change Logs
   const openTopologyChanges = async () => {
     setIsChangesOpen(true);
     try {
@@ -699,25 +549,6 @@ export default function App() {
       setTopologyChanges(logs);
     } catch {
       showToast('Failed to load topology changes', 'error');
-    }
-  };
-
-  // Trigger Topology Discovery
-  const handleDiscoverTopology = async () => {
-    if (canvasData.sourceXml) {
-      showToast('Discover scans registered SNMP devices on a live network; it cannot scan Packet Tracer simulation nodes in an imported .pkt file.', 'warning');
-      return;
-    }
-    setIsDiscoveringTopology(true);
-    try {
-      showToast('Discovering neighboring devices with LLDP/CDP...', 'success');
-      const res = await api.discoverTopology();
-      showToast(`SNMP discovery checked ${res.scanned_devices} saved devices: ${res.new_connections} new, ${res.updated_connections} updated links.`, 'success');
-      await refreshCanvasTopology();
-    } catch (err) {
-      showToast(err.message || 'Topology discovery failed', 'error');
-    } finally {
-      setIsDiscoveringTopology(false);
     }
   };
 
@@ -844,111 +675,32 @@ export default function App() {
       ...(devices || []).map((device) => device.ip_address),
       ...(canvasData.nodes || []).map((device) => device.ip_address),
     ].filter(Boolean));
-    let suggestedIp = '';
-    for (let i = 1; i < 254; i += 1) {
-      const candidate = `192.168.1.${i}`;
-      if (!existingIps.has(candidate)) {
-        suggestedIp = candidate;
-        break;
-      }
-    }
-    if (!suggestedIp) {
-      suggestedIp = nextAvailableIpv4([...existingIps].filter(Boolean));
-    }
-
-    if (!suggestedIp) {
-      showToast('No free preview IP is available. Enter an unused address manually.', 'warning');
-      setEditingDevice({
-        name: suggestedName,
-        device_type: deviceType,
-        model: modelInfo,
-        ip_address: '',
-        ip_assignment: 'STATIC',
-        location: 'Main Rack',
-        description: `${modelDesc} provisioned on interactive topology`,
-        monitoring_enabled: true,
-        snmp_enabled: false,
-        ...(dropPos || {}),
-      });
-      setIsAddEditOpen(true);
-      return null;
-    }
-
-    const modelDesc = modelInfo ? `Cisco ${modelInfo}` : `Cisco ${prefix || deviceType}`;
-    const canvasPayload = {
+    const modelDesc = modelInfo ? `Cisco ${modelInfo}` : deviceType;
+    const payload = {
       name: suggestedName,
       device_type: deviceType,
       model: modelInfo,
-      ip_address: suggestedIp || '192.168.1.1',
-      location: 'Main Rack',
-      description: `${modelDesc} provisioned on interactive topology`,
-      monitoring_enabled: true,
+      ip_address: '',
+      description: modelDesc,
+      ip_assignment: deviceType === 'Computer' ? 'DHCP' : 'STATIC',
+      monitoring_enabled: false,
       snmp_enabled: false,
-      ip_assignment: deviceType === 'Computer' || deviceType === 'Server' ? 'DHCP' : 'STATIC',
-    };
-    const payload = {
-      ...canvasPayload,
-      device_type: DEVICE_TYPES.includes(deviceType) ? deviceType : 'Other',
-      project_id: activeProjectId || undefined,
     };
 
     if (dropPos) {
-      // Optimistic instant placement (0ms latency, zero lag)
-      const tempId = Date.now();
-      const optimisticDevice = {
-        ...canvasPayload,
-        id: tempId,
+      const node = {
+        ...payload,
+        id: 'sim:' + crypto.randomUUID(),
         x: dropPos.x,
         y: dropPos.y,
         status: 'UNKNOWN',
-        last_latency_ms: null,
       };
-
-      // Optimistically update device list and topology canvas immediately
-      setDevices((prev) => [optimisticDevice, ...prev]);
-      setCanvasData((prev) => ({
-        ...prev,
-        nodes: [optimisticDevice, ...(prev.nodes || [])],
-        total_nodes: (prev.nodes || []).length + 1,
+      setCanvasData(previous => ({
+        ...previous,
+        nodes: [...(previous.nodes || []), node],
+        total_nodes: (previous.nodes || []).length + 1,
       }));
-
-      // Background persist to backend database
-      const createPromise = api.createDevice(payload)
-        .then((saved) => {
-          const persisted = { ...saved, device_type: deviceType, model: modelInfo, x: dropPos.x, y: dropPos.y, ip_assignment: canvasPayload.ip_assignment };
-          persistedDeviceIdsRef.current.set(tempId, saved.id);
-          // Keep a marker for the now-persisted canvas node so removing it also
-          // removes the inventory row created by this placement.
-          persistedDeviceIdsRef.current.set(saved.id, saved.id);
-
-          setDevices((prev) => prev.map((d) => d.id === tempId ? persisted : d));
-          setCanvasData((prev) => ({
-            ...prev,
-            nodes: (prev.nodes || []).map((n) =>
-              n.id === tempId ? { ...n, ...persisted, id: saved.id, x: dropPos.x, y: dropPos.y } : n
-            ),
-          }));
-          showToast(`Placed Cisco ${modelInfo || deviceType} "${saved.name}" (${saved.ip_address})!`, 'success');
-          return persisted;
-        })
-        .catch((err) => {
-          setDevices((prev) => prev.filter((d) => d.id !== tempId));
-          setCanvasData((prev) => ({
-            ...prev,
-            nodes: (prev.nodes || []).filter((n) => n.id !== tempId),
-            total_nodes: Math.max(0, (prev.nodes || []).length - 1),
-          }));
-          showToast(err.message || 'Failed to place device', 'error');
-          return null;
-        });
-      pendingDeviceCreatesRef.current.set(tempId, createPromise);
-      createPromise.finally(() => {
-        if (pendingDeviceCreatesRef.current.get(tempId) === createPromise) {
-          pendingDeviceCreatesRef.current.delete(tempId);
-        }
-      });
-
-      return optimisticDevice;
+      return node;
     }
 
     setEditingDevice(payload);
@@ -1276,7 +1028,7 @@ export default function App() {
         <div className="header-actions">
           <div className="polling-indicator">
             <div className={`polling-dot${currentCanvasDevices.length === 0 ? ' polling-dot-idle' : ''}`} />
-            <span>{currentCanvasDevices.length === 0 ? 'Canvas Monitoring Idle' : 'Auto Polling (ICMP & SNMP)'}</span>
+            <span>Simulation workspace</span>
           </div>
 
           <button
@@ -1302,14 +1054,8 @@ export default function App() {
             </span>
           </div>
 
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={handleCheckAll}
-            disabled={isCheckingAll || loading || currentCanvasDevices.length === 0}
-            title="Run ICMP checks on devices on the current canvas"
-          >
-            <RefreshCw size={13} className={isCheckingAll ? 'spinner-sm' : ''} />
-            <span>{isCheckingAll ? 'Pinging Devices...' : 'Ping All Now'}</span>
+          <button className="btn btn-secondary btn-sm" onClick={() => runSimulatedPing()}>
+            Ping All
           </button>
 
           <button
@@ -1357,26 +1103,6 @@ export default function App() {
           >
             <span className="sidebar-nav-icon"><Network size={16} /></span>
             {!isSidebarCollapsed && <span className="sidebar-nav-label">Topology</span>}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'discovery' ? 'active' : ''}`}
-            onClick={() => setActiveTab('discovery')}
-            title="Discover hosts and network links"
-          >
-            <span className="sidebar-nav-icon"><Compass size={16} /></span>
-            {!isSidebarCollapsed && <span className="sidebar-nav-label">Discovery</span>}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'diagnostics' ? 'active' : ''}`}
-            onClick={() => setActiveTab('diagnostics')}
-            title="DNS, TCP port, and route checks"
-          >
-            <span className="sidebar-nav-icon"><Route size={16} /></span>
-            {!isSidebarCollapsed && <span className="sidebar-nav-label">Diagnostics</span>}
           </button>
 
           <button
@@ -1467,16 +1193,6 @@ export default function App() {
             {!isSidebarCollapsed && <span className="sidebar-nav-label">Alerts</span>}
             {activeAlertCount > 0 && <span className="sidebar-nav-badge">{activeAlertCount}</span>}
           </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'telemetry' ? 'active' : ''}`}
-            onClick={() => setActiveTab('telemetry')}
-            title="Syslog, SNMP traps, NetFlow and alert delivery"
-          >
-            <span className="sidebar-nav-icon"><Activity size={16} /></span>
-            {!isSidebarCollapsed && <span className="sidebar-nav-label">Telemetry</span>}
-          </button>
         </div>
 
         <div className="sidebar-divider" />
@@ -1503,16 +1219,6 @@ export default function App() {
           >
             <span className="sidebar-nav-icon"><FileText size={16} /></span>
             {!isSidebarCollapsed && <span className="sidebar-nav-label">Reports</span>}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item ${activeTab === 'config_backups' ? 'active' : ''}`}
-            onClick={() => setActiveTab('config_backups')}
-            title="Device configuration snapshots and comparisons"
-          >
-            <span className="sidebar-nav-icon"><HardDrive size={16} /></span>
-            {!isSidebarCollapsed && <span className="sidebar-nav-label">Config Backups</span>}
           </button>
 
           <button
@@ -1561,14 +1267,6 @@ export default function App() {
                   </div>
                   <div className="page-header-actions">
                     <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={handleCheckAll}
-                      disabled={isCheckingAll || loading || currentCanvasDevices.length === 0}
-                    >
-                      <RefreshCw size={13} className={isCheckingAll ? 'spinner-sm' : ''} />
-                      <span>{isCheckingAll ? 'Pinging Devices...' : 'Ping All Now'}</span>
-                    </button>
-                    <button
                       className="btn btn-primary btn-sm"
                       onClick={() => {
                         if (currentUser?.role === 'viewer') {
@@ -1604,9 +1302,9 @@ export default function App() {
                       <CheckCircle2 size={18} style={{ color: 'var(--status-online)' }} />
                     </div>
                     <div className="stat-value" style={{ color: 'var(--status-online)' }}>
-                      {currentCanvasStats.by_status.ONLINE || 0}
+                      {simulatedCounts.ONLINE || 0}
                     </div>
-                    <div className="stat-subtext">Responding to ICMP Echo</div>
+                    <div className="stat-subtext">PCs with a successful simulated ping</div>
                   </div>
 
                   <div className="stat-card stat-unreachable">
@@ -1615,9 +1313,9 @@ export default function App() {
                       <AlertTriangle size={18} style={{ color: 'var(--status-unreachable)' }} />
                     </div>
                     <div className="stat-value" style={{ color: 'var(--status-unreachable)' }}>
-                      {currentCanvasStats.by_status.UNREACHABLE || 0}
+                      {simulatedCounts.UNREACHABLE || 0}
                     </div>
-                    <div className="stat-subtext">Timed out or ping dropped</div>
+                    <div className="stat-subtext">Addressed PCs with no reachable peer</div>
                   </div>
 
                   <div className="stat-card stat-unknown">
@@ -1634,8 +1332,8 @@ export default function App() {
                       <span className="stat-label">Unknown</span>
                       <HelpCircle size={18} className="stat-icon" />
                     </div>
-                    <div className="stat-value">{currentCanvasStats.by_status.UNKNOWN || 0}</div>
-                    <div className="stat-subtext">Pending check or unmonitored</div>
+                    <div className="stat-value">{simulatedCounts.UNKNOWN || 0}</div>
+                    <div className="stat-subtext">PCs pending an IP address or a peer</div>
                   </div>
                 </section>
               </>
@@ -1729,10 +1427,7 @@ export default function App() {
                       <th>Device Name</th>
                       <th>IP Address</th>
                       <th>Type</th>
-                      <th>Location</th>
-                      <th>CPU Load</th>
-                      <th>Memory</th>
-                      <th>Uptime</th>
+                      <th>Simulated Ping</th>
                       <th style={{ textAlign: 'right' }}>Actions</th>
                     </tr>
                   </thead>
@@ -1753,7 +1448,13 @@ export default function App() {
                                 PINGING...
                               </span>
                             ) : (
-                              renderStatusBadge(device.status, device.last_latency_ms, device)
+                              <span className={`badge ${simulatedStatus.get(deviceKey) === 'ONLINE' ? 'badge-online'
+                                : simulatedStatus.get(deviceKey) === 'UNREACHABLE' ? 'badge-unreachable' : 'badge-unknown'}`}>
+                                {simulatedStatus.get(deviceKey) === 'ONLINE' ? 'Online'
+                                  : simulatedStatus.get(deviceKey) === 'UNREACHABLE' ? 'Offline'
+                                  : device.device_type !== 'Computer' ? '—'
+                                    : device.ip_assignment === 'DHCP' && !displayIp(device) ? 'DHCP pending' : 'Not checked'}
+                              </span>
                             )}
                           </td>
 
@@ -1775,10 +1476,11 @@ export default function App() {
                           {/* IP Address */}
                           <td>
                             <span className="ip-pill">
-                              {device.ip_address}
+                              {displayIp(device) || (device.ip_assignment === 'DHCP' ? 'DHCP pending' : '—')}
                               <button
+                                disabled={!displayIp(device)}
                                 className="copy-btn"
-                                onClick={() => handleCopyIp(device.ip_address)}
+                                onClick={() => handleCopyIp(displayIp(device))}
                                 title="Copy IP"
                               >
                                 {copiedIp === device.ip_address ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
@@ -1794,101 +1496,41 @@ export default function App() {
                             </span>
                           </td>
 
-                          {/* Location */}
                           <td>
-                            <span style={{ color: device.location ? 'var(--text-secondary)' : 'var(--text-muted)' }}>
-                              {device.location || '—'}
-                            </span>
-                          </td>
-
-                          {/* CPU Load (Phase 3) */}
-                          <td>
-                            {device.cpu_utilization !== null && device.cpu_utilization !== undefined ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <div style={{ width: '45px', height: '6px', background: 'var(--bg-surface-hover)', borderRadius: '999px', overflow: 'hidden' }}>
-                                  <div style={{ width: `${Math.min(100, device.cpu_utilization)}%`, height: '100%', background: device.cpu_utilization > 80 ? '#ef4444' : '#06b6d4' }} />
-                                </div>
-                                <span style={{ fontSize: '12px', fontWeight: 600 }}>{device.cpu_utilization}%</span>
-                              </div>
-                            ) : (
-                              <span className="unsupported-pill">Unsupported</span>
-                            )}
-                          </td>
-
-                          {/* Memory (Phase 3) */}
-                          <td>
-                            {device.memory_utilization !== null && device.memory_utilization !== undefined ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <div style={{ width: '45px', height: '6px', background: 'var(--bg-surface-hover)', borderRadius: '999px', overflow: 'hidden' }}>
-                                  <div style={{ width: `${Math.min(100, device.memory_utilization)}%`, height: '100%', background: device.memory_utilization > 85 ? '#ef4444' : '#10b981' }} />
-                                </div>
-                                <span style={{ fontSize: '12px', fontWeight: 600 }}>{device.memory_utilization}%</span>
-                              </div>
-                            ) : (
-                              <span className="unsupported-pill">Unsupported</span>
-                            )}
-                          </td>
-
-                          {/* Uptime */}
-                          <td>
-                            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                              {formatUptime(device.sys_uptime)}
-                            </span>
+                            {device.device_type !== 'Computer' ? '—'
+                              : !simulation.settings.has(deviceKey) ? (device.ip_assignment === 'DHCP' ? 'DHCP pending' : 'No IP address')
+                              : simulation.pcs.length < 2 ? 'No peer PCs'
+                              : (
+                                <button type="button" className="btn btn-secondary btn-sm"
+                                  onClick={() => runSimulatedPing(device)}
+                                  title={'View simulated ping results for ' + device.name}>
+                                  {reachablePeers.get(deviceKey) || 0} / {simulation.pcs.length - 1} peers reachable
+                                </button>
+                              )}
                           </td>
 
                           {/* Actions */}
                           <td style={{ textAlign: 'right' }}>
                             <div className="actions-cell" style={{ justifyContent: 'flex-end' }}>
-                              {/* Phase 2: Check Now Ping */}
-                              <button
-                                className="icon-action-btn"
-                                onClick={() => isPktSimulated
-                                  ? handleCanvasNodePing(device)
-                                  : handleCheckNow(device.id, device.name)}
-                                disabled={isChecking || (isPktSimulated && !hasAddress)}
-                                title={isPktSimulated
-                                  ? (hasAddress ? 'Check reachability from the NETRA computer' : 'Set an IP address before checking reachability')
-                                  : 'Ping Check Now'}
-                                aria-label={`Ping ${device.name}`}
-                              >
-                                <Play size={15} color="#38bdf8" />
-                              </button>
+                              {device.device_type === 'Computer' && (
+                                <button
+                                  className="btn btn-secondary btn-sm"
+                                  type="button"
+                                  title="Simulate ping from this PC to every other PC on the canvas"
+                                  aria-label={'Simulate ping from ' + device.name}
+                                  onClick={() => runSimulatedPing(device)}
+                                >
+                                  <span aria-hidden="true">▶</span>
+                                </button>
+                              )}
 
                               {/* Phase 3: SNMP Poll Now */}
-                              <button
-                                className="icon-action-btn"
-                                onClick={() => handleSnmpPollNow(device.id, device.name)}
-                                disabled={isPktSimulated || isPollingSnmp || !device.snmp_enabled}
-                                title={isPktSimulated
-                                  ? 'Live SNMP metrics are not available from an imported .pkt file'
-                                  : device.snmp_enabled ? 'Poll SNMP Metrics' : 'Enable SNMP credentials to poll metrics'}
-                                aria-label={`Poll SNMP for ${device.name}`}
-                              >
-                                <RefreshCw size={14} className={isPollingSnmp ? 'spinner-sm' : ''} color="#10b981" />
-                              </button>
+                              
 
                               {/* Phase 3: Resource & Interfaces Details */}
-                              <button
-                                className="icon-action-btn"
-                                onClick={() => isPktSimulated ? setPktInterfaceDevice(device) : openResourceDetails(device)}
-                                title={isPktSimulated ? 'View interfaces saved in this .pkt file' : 'View SNMP Interfaces & Resource Gauges'}
-                                aria-label={`View interfaces for ${device.name}`}
-                              >
-                                <Sliders size={15} color="#a855f7" />
-                              </button>
+                              
 
                               {/* Phase 2: Ping History */}
-                              <button
-                                className="icon-action-btn"
-                                onClick={() => openHistory(device)}
-                                disabled={isPktSimulated}
-                                title={isPktSimulated
-                                  ? 'Ping history is available for registered devices; .pkt simulation history is not stored'
-                                  : 'View Ping History'}
-                                aria-label={`View ping history for ${device.name}`}
-                              >
-                                <History size={15} />
-                              </button>
 
                               <button
                                 className="icon-action-btn"
@@ -1966,16 +1608,6 @@ export default function App() {
                 >
                   <RefreshCw size={13} className={loadingTopology ? 'spinner-sm' : ''} />
                   <span>Refresh</span>
-                </button>
-
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleDiscoverTopology}
-                  disabled={isDiscoveringTopology}
-                  title="Scan saved, SNMP-enabled network devices for LLDP/CDP neighbors; imported Packet Tracer simulations are not scanned"
-                >
-                  <Share2 size={13} color="var(--accent-cyan)" className={isDiscoveringTopology ? 'spinner-sm' : ''} />
-                  <span>{isDiscoveringTopology ? 'Discovering…' : 'Discover'}</span>
                 </button>
 
                 <button
@@ -2180,6 +1812,7 @@ export default function App() {
               )}
             </div>
 
+            <SimulationPanel nodes={canvasData.nodes || []} edges={canvasData.edges || []} />
             {/* Selected Node Details Card */}
             {selectedNode ? (
               <div className="topology-card">
@@ -2187,23 +1820,24 @@ export default function App() {
                   <Info size={16} color="var(--accent-cyan)" />
                   Device Inspector: {selectedNode.name}
                 </div>
+                {!supportedDevice(selectedNode) && <p>Not supported currently</p>}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
-                  <div><strong>IP:</strong> <span className="ip-pill">{selectedNode.ip_address || (selectedNode.ip_assignment === 'DHCP' ? 'DHCP pending' : '—')}</span></div>
+                  <div><strong>IP:</strong> <span className="ip-pill">{displayIp(selectedNode) || (selectedNode.ip_assignment === 'DHCP' ? 'DHCP pending' : '—')}</span></div>
                   <div><strong>IP Assignment:</strong> {selectedNode.ip_assignment || 'STATIC'}</div>
                   <div><strong>Type:</strong> {selectedNode.device_type}</div>
-                  <div><strong>Status:</strong> {renderStatusBadge(selectedNode.status, selectedNode.last_latency_ms, selectedNode)}</div>
+                  {selectedNode.running_config && (
+                    <details>
+                      <summary>Imported running configuration</summary>
+                      <pre style={{ maxHeight: 300, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{selectedNode.running_config}</pre>
+                    </details>
+                  )}
                   <div><strong>Location:</strong> {selectedNode.location || '—'}</div>
                   <div>
                     <strong>Degree (Links):</strong>{' '}
                     {(canvasData.edges || []).filter((edge) =>
                       String(edge.source) === String(selectedNode.id) || String(edge.target) === String(selectedNode.id)
                     ).length}
-                  </div>
-                  <div>
-                    <strong>CPU / Memory:</strong>{' '}
-                    {Number.isFinite(selectedNode.cpu_utilization) ? `${selectedNode.cpu_utilization}%` : 'Unsupported'} /{' '}
-                    {Number.isFinite(selectedNode.memory_utilization) ? `${selectedNode.memory_utilization}%` : 'Unsupported'}
                   </div>
                 </div>
 
@@ -2212,7 +1846,7 @@ export default function App() {
                     <div className="topology-help" style={{ marginTop: '10px', lineHeight: 1.5 }}>
                       {selectedNode.gns3_node_id
                         ? 'This is a local copy of the GNS3 topology. Edit, remove, and wire it in NETRA; changes here do not alter the GNS3 lab.'
-                        : 'Packet Tracer simulation status is not stored in the .pkt file. Move, edit, remove, and wire this device; Ping Check only checks reachability from the computer running NETRA.'}
+                        : 'Imported Packet Tracer device. Use the simulated PC connectivity panel to check a switched path.'}
                     </div>
                     <div className="topology-device-actions" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' }}>
                       <button
@@ -2231,15 +1865,6 @@ export default function App() {
                       >
                         <Zap size={12} color="#f59e0b" />
                         <span>Connect Cable</span>
-                      </button>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => handleCanvasNodePing(selectedNode)}
-                        disabled={checkingDeviceIds.has(String(selectedNode.id)) || !selectedNode.ip_address}
-                        title={selectedNode.ip_address ? 'Check reachability from the NETRA computer' : 'No saved IP address to check'}
-                      >
-                        <RefreshCw size={12} className={checkingDeviceIds.has(String(selectedNode.id)) ? 'spinner-sm' : ''} />
-                        <span>Ping Check</span>
                       </button>
                       <button
                         className="btn btn-primary btn-sm"
@@ -2276,15 +1901,7 @@ export default function App() {
                 ) : (
                 <>
                 <div className="topology-device-actions" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px', marginTop: '8px' }}>
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      const dev = devices.find((d) => d.id === selectedNode.id);
-                      if (dev) openResourceDetails(dev);
-                    }}
-                  >
-                    View Interfaces
-                  </button>
+                  
                   <button
                     className="btn btn-secondary btn-sm"
                     onClick={() => {
@@ -2359,15 +1976,11 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'discovery' && <DiscoveryView activeProjectId={activeProjectId} readOnly={currentUser?.role === 'viewer'} showToast={showToast} />}
 
-            {activeTab === 'diagnostics' && <DiagnosticsView devices={currentCanvasDevices} readOnly={currentUser?.role === 'viewer'} />}
 
             {activeTab === 'ipam' && <IPAMView showToast={showToast} />}
 
-            {activeTab === 'telemetry' && <TelemetryView showToast={showToast} />}
 
-            {activeTab === 'config_backups' && <ConfigBackupsView showToast={showToast} canvasDevices={currentCanvasDevices} />}
 
             {/* VIEW 3: NETWORK ANALYTICS & TRENDS (PHASE 5) */}
             {activeTab === 'analytics' && (
@@ -2429,6 +2042,24 @@ export default function App() {
         </div>
       </main>
 
+      {pingReport && (
+        <div className="modal-overlay" onClick={() => setPingReport(null)}>
+          <section className="topology-card" role="dialog" aria-modal="true" aria-label={pingReport.title}
+            style={{ width: 'min(720px, 90vw)', maxHeight: '80vh', overflow: 'auto' }}
+            onClick={event => event.stopPropagation()}>
+            <h2>{pingReport.title}</h2>
+            <p>{pingReport.results.length
+              ? `${pingReport.results.filter(result => result.detail.startsWith('Reply in simulation:')).length} of ${pingReport.results.length} PC pairs reachable`
+              : 'Add at least two PCs to run a simulated ping.'}</p>
+            <ul>{pingReport.results.map(result => (
+              <li key={result.key}><strong>{result.source} → {result.target}</strong> · {result.detail}</li>
+            ))}</ul>
+            <button autoFocus className="btn btn-secondary btn-sm" onClick={() => setPingReport(null)}
+              onKeyDown={event => { if (event.key === 'Escape') setPingReport(null); }}>Close</button>
+          </section>
+        </div>
+      )}
+
       {/* MODAL: AUTHENTICATION & RBAC (PHASE 6) */}
       <AuthModal
         isOpen={isAuthOpen}
@@ -2445,222 +2076,6 @@ export default function App() {
         }}
         showToast={showToast}
       />
-
-      {/* MODAL: PHASE 3 SNMP RESOURCE & INTERFACES MODAL */}
-      {resourceDevice && (
-        <div className="modal-overlay" onClick={() => setResourceDevice(null)}>
-          <div className="modal-content wide" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Sliders size={18} color="var(--accent-cyan)" />
-                SNMP Resource Analysis & Interfaces: {resourceDevice.name} ({resourceDevice.ip_address})
-              </div>
-              <button onClick={() => setResourceDevice(null)} style={{ color: 'var(--text-muted)' }}>
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="modal-body">
-              {loadingResources ? (
-                <div className="state-container" style={{ padding: '30px' }}>
-                  <div className="spinner"></div>
-                  <div className="state-desc">Querying SNMP MIBs for interface counters and resource gauges...</div>
-                </div>
-              ) : resourceDetails ? (
-                <>
-                  {/* System Overview Bar */}
-                  <div style={{ background: 'var(--bg-primary)', padding: '12px 16px', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '12px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
-                    <div><strong>SysName:</strong> {resourceDetails.sys_name || resourceDevice.name}</div>
-                    <div><strong>Uptime:</strong> {formatUptime(resourceDetails.sys_uptime_seconds)}</div>
-                    <div><strong>SNMP Version:</strong> {resourceDetails.snmp_version.toUpperCase()}</div>
-                    <div><strong>Last Polled:</strong> {formatTimeAgo(resourceDetails.last_polled_at)}</div>
-                  </div>
-
-                  {resourceDetails.sys_descr && (
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', background: 'rgba(0,0,0,0.2)', padding: '8px 12px', borderRadius: '4px' }}>
-                      {resourceDetails.sys_descr}
-                    </div>
-                  )}
-
-                  {/* Resource Gauges */}
-                  <div className="resource-grid">
-                    {/* CPU Card */}
-                    <div className="resource-card">
-                      <div className="resource-card-header">
-                        <span>CPU Utilization</span>
-                        <Cpu size={16} color="var(--accent-cyan)" />
-                      </div>
-                      {resourceDetails.is_cpu_supported && resourceDetails.cpu_percent !== null ? (
-                        <>
-                          <div className="resource-card-value">{resourceDetails.cpu_percent}%</div>
-                          <div className="gauge-track">
-                            <div className="gauge-fill cpu" style={{ width: `${Math.min(100, resourceDetails.cpu_percent)}%` }} />
-                          </div>
-                        </>
-                      ) : (
-                        <div style={{ padding: '12px 0' }}>
-                          <span className="unsupported-pill">CPU monitoring unsupported by device MIBs</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Memory Card */}
-                    <div className="resource-card">
-                      <div className="resource-card-header">
-                        <span>Memory Utilization</span>
-                        <Activity size={16} color="var(--status-online)" />
-                      </div>
-                      {resourceDetails.is_memory_supported && resourceDetails.memory_percent !== null ? (
-                        <>
-                          <div className="resource-card-value">{resourceDetails.memory_percent}%</div>
-                          <div className="gauge-track">
-                            <div className="gauge-fill memory" style={{ width: `${Math.min(100, resourceDetails.memory_percent)}%` }} />
-                          </div>
-                        </>
-                      ) : (
-                        <div style={{ padding: '12px 0' }}>
-                          <span className="unsupported-pill">Memory monitoring unsupported by device MIBs</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Network Interfaces Table */}
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '13px', marginBottom: '8px', color: '#ffffff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span>Network Interfaces & Live Bandwidth</span>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => handleSnmpPollNow(resourceDevice.id, resourceDevice.name)}
-                        disabled={pollingSnmpDeviceIds.has(resourceDevice.id)}
-                      >
-                        <RefreshCw size={12} className={pollingSnmpDeviceIds.has(resourceDevice.id) ? 'spinner-sm' : ''} />
-                        <span>Poll Now</span>
-                      </button>
-                    </div>
-
-                    {resourceDetails.interfaces.length === 0 ? (
-                      <div className="state-container" style={{ padding: '24px' }}>
-                        <div className="state-desc">No network interfaces discovered yet. Click "Poll Now" to query ifTable.</div>
-                      </div>
-                    ) : (
-                      <div className="table-responsive" style={{ maxHeight: '240px', overflowY: 'auto' }}>
-                        <table className="netra-table">
-                          <thead>
-                            <tr>
-                              <th>Index</th>
-                              <th>Name</th>
-                              <th>Oper Status</th>
-                              <th>Admin</th>
-                              <th>Speed</th>
-                              <th>Inbound Bandwidth</th>
-                              <th>Outbound Bandwidth</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {resourceDetails.interfaces.map((iface) => (
-                              <tr key={iface.id}>
-                                <td>{iface.if_index}</td>
-                                <td style={{ fontWeight: 600, color: '#ffffff' }}>{iface.name}</td>
-                                <td>
-                                  <span className={`badge ${iface.oper_status === 'UP' ? 'badge-online' : 'badge-unreachable'}`}>
-                                    {iface.oper_status}
-                                  </span>
-                                </td>
-                                <td>{iface.admin_status}</td>
-                                <td>{iface.speed_bps ? formatBps(iface.speed_bps) : '—'}</td>
-                                <td>
-                                  <span className="bandwidth-pill in">
-                                    ↓ {formatBps(iface.in_bandwidth_bps)}
-                                  </span>
-                                </td>
-                                <td>
-                                  <span className="bandwidth-pill out">
-                                    ↑ {formatBps(iface.out_bandwidth_bps)}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                </>
-              ) : null}
-            </div>
-
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setResourceDevice(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pktInterfaceDevice && (
-        <div className="modal-overlay" onClick={() => setPktInterfaceDevice(null)}>
-          <div className="modal-content wide" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-header">
-              <div className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Network size={18} color="var(--accent-cyan)" />
-                {pktInterfaceDevice.gns3_node_id ? 'Imported Lab Interfaces' : 'Packet Tracer Interfaces'}: {pktInterfaceDevice.name}
-              </div>
-              <button onClick={() => setPktInterfaceDevice(null)} aria-label="Close" style={{ color: 'var(--text-muted)' }}>
-                <X size={16} />
-              </button>
-            </div>
-            <div className="modal-body">
-              <div className="topology-help">
-                {pktInterfaceDevice.gns3_node_id
-                  ? 'Port labels were read from the imported GNS3 links. Live SNMP counters are available only for registered network devices.'
-                  : 'Interface and cable information read from this .pkt file. Live SNMP counters are available only for real, registered network devices.'}
-              </div>
-              <div className="ip-pill" style={{ alignSelf: 'flex-start' }}>
-                Device IP: {pktInterfaceDevice.ip_address || (pktInterfaceDevice.ip_assignment === 'DHCP' ? 'DHCP lease pending' : 'Not configured')}
-              </div>
-              {(pktInterfaceDevice.ports || []).length ? (
-                <div className="table-responsive">
-                  <table className="netra-table">
-                    <thead>
-                      <tr><th>Interface</th><th>Cable</th><th>Connected device</th><th>Remote port</th></tr>
-                    </thead>
-                    <tbody>
-                      {(pktInterfaceDevice.ports || []).map((portName) => {
-                        const link = (canvasData.edges || []).find((edge) => {
-                          const isSource = String(edge.source) === String(pktInterfaceDevice.id);
-                          const isTarget = String(edge.target) === String(pktInterfaceDevice.id);
-                          const localPort = isSource ? edge.local_interface : isTarget ? edge.remote_interface : '';
-                          return String(localPort || '').toLowerCase() === String(portName).toLowerCase();
-                        });
-                        const isSource = link && String(link.source) === String(pktInterfaceDevice.id);
-                        const peerId = link ? (isSource ? link.target : link.source) : null;
-                        const peer = peerId === null ? null : currentCanvasDevices.find((node) => String(node.id) === String(peerId));
-                        return (
-                          <tr key={portName}>
-                            <td>{portName}</td>
-                            <td>{link?.cable_type || '—'}</td>
-                            <td>{peer?.name || (link ? (isSource ? link.target_name : link.source_name) : 'Available')}</td>
-                            <td>{link ? (isSource ? link.remote_interface : link.local_interface) : '—'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="state-container" style={{ padding: '28px' }}>
-                  <div className="state-desc">No interface list was included for this device in the Packet Tracer file.</div>
-                </div>
-              )}
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => setPktInterfaceDevice(null)}>Close</button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* MODAL: ADD / EDIT DEVICE (PHASE 1 & PHASE 3 SNMP CREDENTIALS) */}
       {isAddEditOpen && (
@@ -3181,7 +2596,7 @@ function DeviceFormModal({ device, knownDevices, canvasDevices, activeProjectId,
       return;
     }
     const assignedIp = ipAssignment === 'DHCP'
-      ? (isImportedPktNode ? (device.ip_address || '') : dhcpAddress)
+      ? ''
       : formData.ip_address;
     if ((requiresStaticIp && !assignedIp) || (assignedIp && !validateIpv4Client(assignedIp))) {
       setFormError('Please enter a valid IPv4 address (e.g. 192.168.1.1).');
@@ -3217,7 +2632,7 @@ function DeviceFormModal({ device, knownDevices, canvasDevices, activeProjectId,
       } else if (isEdit) {
         saved = { ...device, ...payload };
       } else {
-        saved = await api.createDevice(payload);
+        saved = { ...payload, id: 'sim:' + crypto.randomUUID(), status: 'UNKNOWN' };
       }
       onSuccess({ ...(device || {}), ...saved, ip_assignment: ipAssignment });
     } catch (err) {
@@ -3272,7 +2687,7 @@ function DeviceFormModal({ device, knownDevices, canvasDevices, activeProjectId,
               </select>
               {ipAssignment === 'DHCP' && (
                 <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '5px' }}>
-                  NETRA previews an unused address; Packet Tracer requests a DHCP lease when the file opens.
+                  A connected router with a matching DHCP pool supplies the simulated address.
                 </div>
               )}
             </div>
@@ -3286,7 +2701,7 @@ function DeviceFormModal({ device, knownDevices, canvasDevices, activeProjectId,
                 className="form-input"
                 placeholder="e.g. 192.168.1.1"
                 value={ipAssignment === 'DHCP'
-                  ? (isImportedPktNode ? (device.ip_address || '') : dhcpAddress)
+                  ? ''
                   : formData.ip_address}
                 readOnly={ipAssignment === 'DHCP'}
                 onChange={(e) => setFormData({ ...formData, ip_address: e.target.value })}

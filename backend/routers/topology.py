@@ -23,7 +23,6 @@ from backend import crud, schemas
 from backend.services.graph_service import graph_engine
 
 # Imports the function responsible for automatic topology discovery.
-from backend.services.topology_service import run_topology_discovery
 
 # Imports Packet Tracer file handling functions and maximum file size.
 from backend.services.pkt_service import MAX_PKT_BYTES, export_pkt, import_pkt
@@ -402,25 +401,3 @@ def get_change_history(
 
 
 # POST endpoint used to start automatic network topology discovery.
-@router.post("/discover")
-async def trigger_topology_discovery(
-
-    # Optional project ID used to specify the project for discovery.
-    # None means that no specific project ID has been provided.
-    # If provided, the project ID must be greater than or equal to 1.
-    project_id: Optional[int] = Query(None, ge=1),
-
-    # Automatically obtains a database session.
-    db: Session = Depends(get_db),
-):
-
-    # Simple Network Management Protocol is used to retrieve management information from network devices.
-    #
-    # Link Layer Discovery Protocol is a vendor-neutral protocol used by network devices to advertise information to their neighbors.
-    #
-    # Cisco Discovery Protocol is a Cisco protocol used to discover directly connected compatible network devices.
-    #
-    # The discovery service uses available neighbor information to identify connections and construct the network topology.
-    #
-    # await allows the asynchronous discovery operation to complete without unnecessarily blocking the asynchronous event loop.
-    return await run_topology_discovery(db, project_id = project_id)
