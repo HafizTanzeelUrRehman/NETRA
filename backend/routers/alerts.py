@@ -1,4 +1,4 @@
-# This module handles alert requests and delivery settings.
+# This module handles network nertwor alert requests and delivery settings.
 from datetime import datetime, timedelta
 from typing import Optional, List
 from urllib.parse import urlparse

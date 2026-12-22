@@ -62,7 +62,7 @@ def _lease_payload(lease: models.IpAddressLease):
     }
 
 
-# Builds the API view for one switch port setting.
+# Builds the API view for one switch port setting and .
 def _port_payload(config: models.SwitchPortConfig):
     return {
         "id": config.id,
@@ -92,7 +92,7 @@ def get_ipam_summary(db: Session = Depends(get_db)):
     }
 
 
-# Lists the VLAN entries in the IPAM plan.
+# Lists the VLAN entries in the IPAM plan ..
 @router.get("/vlans")
 def list_vlans(db: Session = Depends(get_db)):
     return [{"id": vlan.id, "vlan_id": vlan.vlan_id, "name": vlan.name, "description": vlan.description}
@@ -111,7 +111,7 @@ def create_vlan(payload: VlanCreate, db: Session = Depends(get_db)):
     return {"id": vlan.id, "vlan_id": vlan.vlan_id, "name": vlan.name, "description": vlan.description}
 
 
-# Removes a VLAN when no switch port refers to it.
+# Removes a VLAN when no switch port refers to it .
 @router.delete("/vlans/{vlan_id}")
 def delete_vlan(vlan_id: int, db: Session = Depends(get_db)):
     vlan = db.query(models.Vlan).filter(models.Vlan.id == vlan_id).first()
@@ -130,7 +130,7 @@ def delete_vlan(vlan_id: int, db: Session = Depends(get_db)):
     return {"id": vlan_id, "deleted": True}
 
 
-# Lists the saved subnet ranges.
+# Lists the saved subnet ranges
 @router.get("/subnets")
 def list_subnets(db: Session = Depends(get_db)):
     return [_subnet_payload(db, subnet) for subnet in db.query(models.IpSubnet).order_by(models.IpSubnet.name).all()]
@@ -242,7 +242,7 @@ def reserve_address(subnet_id: int, payload: LeaseCreate, db: Session = Depends(
     return _lease_payload(lease)
 
 
-# Releases one reserved address.
+# Releases one reserved address for use
 @router.delete("/addresses/{lease_id}")
 def delete_address_reservation(lease_id: int, db: Session = Depends(get_db)):
     lease = db.query(models.IpAddressLease).filter(models.IpAddressLease.id == lease_id).first()

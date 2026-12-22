@@ -1,4 +1,4 @@
-# This module handles network projects and saved canvas versions.
+# This module handles network project(s) and saved canvas versions .
 import json
 from datetime import datetime
 from typing import Any

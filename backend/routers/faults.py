@@ -1,4 +1,4 @@
-# This module serves network fault and anomaly reports.
+# This module serves network fault and anomaly reports and finds the problems in the network.
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
