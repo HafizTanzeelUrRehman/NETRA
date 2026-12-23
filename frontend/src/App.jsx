@@ -1,3 +1,4 @@
+import DiscoveryView from './components/DiscoveryView';
 import SimulationPanel, { simulate, supportedDevice } from './components/SimulationPanel';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
@@ -994,6 +995,7 @@ export default function App() {
         <div className="header-center">
           <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
             {activeTab === 'overview' && 'Overview Dashboard'}
+            {activeTab === 'discovery' && 'Network Discovery'}
             {activeTab === 'topology' && 'Interactive Network Topology'}
             {activeTab === 'discovery' && 'Subnet & Topology Discovery'}
             {activeTab === 'diagnostics' && 'Network Diagnostics'}
@@ -1087,6 +1089,15 @@ export default function App() {
           >
             <span className="sidebar-nav-icon"><Network size={16} /></span>
             {!isSidebarCollapsed && <span className="sidebar-nav-label">Topology</span>}
+          </button>
+
+          <button type="button"
+            className={`sidebar-nav-item ${activeTab === 'discovery' ? 'active' : ''}`}
+            onClick={() => setActiveTab('discovery')}
+            title="Network Discovery"
+          >
+            <Search size={18} />
+            {!isSidebarCollapsed && <span className="sidebar-nav-label">Discovery</span>}
           </button>
 
           <button
@@ -1980,6 +1991,11 @@ export default function App() {
           </div>
         </div>
       )}
+
+            {activeTab === 'discovery' && (
+              <DiscoveryView devices={currentCanvasDevices} edges={canvasData.edges || []}
+                simulation={simulation} onOpenTopology={() => setActiveTab('topology')} />
+            )}
 
             {activeTab === 'projects' && (
               <ProjectsView

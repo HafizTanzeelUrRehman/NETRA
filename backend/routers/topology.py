@@ -93,7 +93,7 @@ async def export_packet_tracer_file(project: dict):
 # response_model defines the expected structure of the returned data.
 @router.get("", response_model=schemas.TopologyGraphResponse)
 def get_current_topology(db: Session = Depends(get_db)):
-    """
+    """ 
     Retrieves the complete network graph representation (nodes, edges, metrics)
     for interactive canvas visualization.
     """

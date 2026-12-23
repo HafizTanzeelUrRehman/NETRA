@@ -12,7 +12,7 @@ import { summarize } from './AnalyticsView';
 const REPORT_OPTIONS = [
   { id: 'device_inventory', title: 'Device Inventory Report', desc: 'Canvas devices, configured addresses and simulated DHCP leases' },
   { id: 'network_availability', title: 'Network Availability Report', desc: 'Current PC reachability and simulated probe loss' },
-  { id: 'device_health', title: 'Device Health & Telemetry Report', desc: 'Estimated RTT and reachability for each PC' },
+  { id: 'device_health', title: 'Device Health Report', desc: 'Estimated RTT and reachability for each PC' },
   { id: 'bandwidth_utilization', title: 'Bandwidth Utilization Report', desc: 'Router capacity, demand, forwarded traffic and queue behavior' },
   { id: 'alert_history', title: 'Alert History & Audit Report', desc: 'Detected, acknowledged and resolved incidents in this canvas session' },
   { id: 'topology_summary', title: 'Topology & Connectivity Summary', desc: 'Device counts and cable connections on the current canvas' },
